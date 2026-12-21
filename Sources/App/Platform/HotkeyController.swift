@@ -4,12 +4,18 @@ import KeyboardShortcuts
 extension KeyboardShortcuts.Name {
     static let openGlint = Self("openGlint", initial: .init(.a, modifiers: .option))
     static let captureOCR = Self("captureOCR", initial: .init(.s, modifiers: .option))
+    #if DEBUG
+    static let debugTuner = Self("debugTuner", initial: .init(.d, modifiers: [.option, .shift]))
+    #endif
 }
 
 @MainActor
 final class HotkeyController {
     var onOpenGlint: (() -> Void)?
     var onCaptureOCR: (() -> Void)?
+    #if DEBUG
+    var onToggleDebugTuner: (() -> Void)?
+    #endif
 
     func register() {
         KeyboardShortcuts.onKeyDown(for: .openGlint) { [weak self] in
@@ -22,5 +28,12 @@ final class HotkeyController {
                 self?.onCaptureOCR?()
             }
         }
+        #if DEBUG
+        KeyboardShortcuts.onKeyDown(for: .debugTuner) { [weak self] in
+            Task { @MainActor in
+                self?.onToggleDebugTuner?()
+            }
+        }
+        #endif
     }
 }

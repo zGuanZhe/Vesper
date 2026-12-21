@@ -9,6 +9,7 @@ DERIVED_DATA="${ROOT_DIR}/build/DerivedData"
 APP_SRC="${DERIVED_DATA}/Build/Products/Debug/Glint.app"
 INSTALL_DIR="${HOME}/Applications"
 APP_DST="${INSTALL_DIR}/Glint.app"
+STAMP_FILE="${DERIVED_DATA}/.project_stamp"
 
 SIGN_IDENTITY="-"
 if security find-identity -v -p codesigning | grep -q "\"${CERT_NAME}\""; then
@@ -18,7 +19,16 @@ else
   echo "Using ad-hoc signing (run ./scripts/setup_local_cert.sh once to preserve TCC permissions across rebuilds)."
 fi
 
-xcodegen generate --spec project.yml
+mkdir -p "${DERIVED_DATA}"
+# Only regenerate Glint.xcodeproj when project.yml or the set of source/test files changes.
+CURRENT_STAMP="$( (cat project.yml; find Sources Tests -type f | sort) | shasum -a 256 | awk '{print $1}' )"
+PREV_STAMP="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
+if [[ ! -d Glint.xcodeproj || "${CURRENT_STAMP}" != "${PREV_STAMP}" || "${1:-}" == "--regen" ]]; then
+  xcodegen generate --spec project.yml
+  echo "${CURRENT_STAMP}" > "${STAMP_FILE}"
+else
+  echo "Skipping xcodegen (project.yml & file list unchanged)."
+fi
 
 if command -v xcbeautify >/dev/null 2>&1; then
   xcodebuild build \
@@ -26,6 +36,7 @@ if command -v xcbeautify >/dev/null 2>&1; then
     -scheme Glint \
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
+    -destination 'platform=macOS,arch=arm64' \
     CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
     CODE_SIGNING_ALLOWED=YES \
     | xcbeautify
@@ -35,6 +46,7 @@ else
     -scheme Glint \
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
+    -destination 'platform=macOS,arch=arm64' \
     CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
     CODE_SIGNING_ALLOWED=YES \
     -quiet
@@ -42,12 +54,11 @@ fi
 
 mkdir -p "${INSTALL_DIR}"
 pkill -x Glint 2>/dev/null || true
-sleep 0.2
+sleep 0.15
 rm -rf "${APP_DST}"
 ditto "${APP_SRC}" "${APP_DST}"
 
 if [[ "${SIGN_IDENTITY}" != "-" ]]; then
-  # Sign nested framework first, then main bundle (avoid --deep quirks).
   if [[ -d "${APP_DST}/Contents/Frameworks/GlintCore.framework" ]]; then
     codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_DST}/Contents/Frameworks/GlintCore.framework"
   fi

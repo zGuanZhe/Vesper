@@ -11,6 +11,7 @@ struct ContextWellView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var measuredTextHeight: CGFloat = 42
+    private var tuning = GlassTuningConfig.shared
 
     var body: some View {
         if isExpanded {
@@ -84,15 +85,26 @@ struct ContextWellView: View {
         .background(wellBackground)
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.78 : 0.68))
+                .fill(
+                    tuning.prominentSolidFill
+                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.78 : 0.68)
+                        : Color.primary.opacity(colorScheme == .dark ? 0.34 : 0.25)
+                )
                 .frame(width: 2.5)
                 .padding(.vertical, 8)
                 .padding(.leading, 4)
         }
         .clipShape(RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous))
         .overlay {
-            LiquidGlassRim(shape: RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous))
-                .opacity(colorScheme == .dark ? 0.55 : 0.65)
+            if tuning.controlBorderAlpha > 0.001 {
+                RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
+                    .strokeBorder(
+                        colorScheme == .dark
+                            ? Color.white.opacity(tuning.controlBorderAlpha * 0.65)
+                            : Color.black.opacity(tuning.controlBorderAlpha * 0.5),
+                        lineWidth: 0.55
+                    )
+            }
         }
     }
 
@@ -101,7 +113,7 @@ struct ContextWellView: View {
             HStack(spacing: 6) {
                 Image(systemName: context.badgeSystemImage)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.secondary)
                 Text(singleLinePreview)
                     .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(.secondary)
@@ -117,8 +129,15 @@ struct ContextWellView: View {
             .background(wellBackground)
             .clipShape(Capsule())
             .overlay {
-                LiquidGlassRim(shape: Capsule())
-                    .opacity(0.55)
+                if tuning.controlBorderAlpha > 0.001 {
+                    Capsule()
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color.white.opacity(tuning.controlBorderAlpha * 0.65)
+                                : Color.black.opacity(tuning.controlBorderAlpha * 0.5),
+                            lineWidth: 0.55
+                        )
+                }
             }
         }
         .buttonStyle(.plain)
@@ -126,8 +145,8 @@ struct ContextWellView: View {
     }
 
     private var wellBackground: Color {
-        // Dark smoky translucent tint keeps clear Liquid Glass crisp without milky gray haze.
-        colorScheme == .dark ? Color.black.opacity(0.20) : Color.white.opacity(0.22)
+        let a = tuning.wellAlpha
+        return colorScheme == .dark ? Color.black.opacity(a) : Color.white.opacity(a)
     }
 
     private var singleLinePreview: String {

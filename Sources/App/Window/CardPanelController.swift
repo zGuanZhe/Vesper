@@ -29,6 +29,9 @@ final class CardPanelController {
         coordinator.onPinChanged = { [weak self] pinned in
             self?.panel?.level = pinned ? .statusBar : .floating
         }
+        GlassTuningConfig.shared.onChange = { [weak self] in
+            self?.panel?.applyTuning()
+        }
 
         selectionService.isEnabled = { [weak self] in
             guard let self else { return false }

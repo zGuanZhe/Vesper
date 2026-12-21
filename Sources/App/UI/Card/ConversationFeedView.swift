@@ -11,6 +11,7 @@ struct ConversationFeedView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var userScrolledUp = false
     @State private var measuredContentHeight: CGFloat = 56
+    private var tuning = GlassTuningConfig.shared
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -93,7 +94,7 @@ struct ConversationFeedView: View {
                     if let tag = message.actionTag {
                         Image(systemName: tag == "translate" ? "character.bubble" : "sparkles")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(tuning.prominentSolidFill ? Color.accentColor : .secondary)
                     }
                     Text(message.displayText)
                         .font(.system(size: 12.5, weight: .medium))
@@ -103,12 +104,16 @@ struct ConversationFeedView: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6.5)
                 .background(
-                    Color.accentColor.opacity(colorScheme == .dark ? 0.34 : 0.18),
+                    tuning.prominentSolidFill
+                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.34 : 0.18)
+                        : (colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
                 .overlay {
-                    LiquidGlassRim(shape: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .opacity(0.65)
+                    if tuning.controlBorderAlpha > 0.001 {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.7), lineWidth: 0.55)
+                    }
                 }
             }
         }

@@ -11,6 +11,7 @@ struct UnifiedCardView: View {
     @Namespace private var glassNS
     @State private var composerHeight: CGFloat = IMEComposerTextView.minHeight
     @Environment(\.colorScheme) private var colorScheme
+    private var tuning = GlassTuningConfig.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -114,12 +115,11 @@ struct UnifiedCardView: View {
         }
         .background {
             ZStack {
-                // Ultra-sheer neutral optical scrim over .clear NSGlassEffectView (mirrors Spotlight clarity).
-                RoundedRectangle(cornerRadius: GlassTokens.outerCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: CGFloat(tuning.cornerRadius), style: .continuous)
                     .fill(
                         colorScheme == .dark
-                            ? Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.26)
-                            : Color.white.opacity(0.18)
+                            ? Color(red: 0.05, green: 0.06, blue: 0.09).opacity(tuning.scrimAlpha)
+                            : Color.white.opacity(tuning.scrimAlpha)
                     )
                 GeometryReader { geo in
                     Color.clear
@@ -128,7 +128,9 @@ struct UnifiedCardView: View {
             }
         }
         .overlay {
-            LiquidGlassRim(shape: RoundedRectangle(cornerRadius: GlassTokens.outerCornerRadius, style: .continuous))
+            if tuning.showCustomRim {
+                LiquidGlassRim(shape: RoundedRectangle(cornerRadius: CGFloat(tuning.cornerRadius), style: .continuous))
+            }
         }
         .onPreferenceChange(CardPreferredHeightKey.self) { height in
             onPreferredHeightChange(height)
@@ -148,7 +150,7 @@ struct UnifiedCardView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(tuning.prominentSolidFill ? Color.accentColor : .primary.opacity(0.9))
                     Text("Glint")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -225,12 +227,14 @@ struct UnifiedCardView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 14)
         .background(
-            colorScheme == .dark ? Color.black.opacity(0.20) : Color.white.opacity(0.22),
+            colorScheme == .dark ? Color.black.opacity(tuning.wellAlpha) : Color.white.opacity(tuning.wellAlpha),
             in: RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
         )
         .overlay {
-            LiquidGlassRim(shape: RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous))
-                .opacity(0.55)
+            if tuning.controlBorderAlpha > 0.001 {
+                RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.65), lineWidth: 0.55)
+            }
         }
     }
 
@@ -293,63 +297,91 @@ struct UnifiedCardView: View {
             .padding(.trailing, 4)
             .padding(.vertical, 5)
             .background(
-                colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.24),
+                colorScheme == .dark ? Color.black.opacity(tuning.wellAlpha) : Color.white.opacity(tuning.wellAlpha),
                 in: RoundedRectangle(cornerRadius: 17, style: .continuous)
             )
             .overlay {
-                LiquidGlassRim(shape: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                    .opacity(0.75)
+                if tuning.controlBorderAlpha > 0.001 {
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color.white.opacity(tuning.controlBorderAlpha * 0.85)
+                                : Color.black.opacity(tuning.controlBorderAlpha * 0.6),
+                            lineWidth: 0.6
+                        )
+                }
             }
 
-            GlassEffectContainer(spacing: 0) {
-                if coordinator.isStreaming {
-                    Button {
-                        withAnimation(GlassTokens.chipSpring) {
-                            coordinator.stopStreaming()
-                        }
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .contentShape(.circle)
+            composerActionButton
+        }
+    }
+
+    @ViewBuilder
+    private var composerActionButton: some View {
+        GlassEffectContainer(spacing: 0) {
+            if coordinator.isStreaming {
+                let stopBtn = Button {
+                    withAnimation(GlassTokens.chipSpring) {
+                        coordinator.stopStreaming()
                     }
-                    .buttonStyle(.plain)
-                    .background(Color.red.opacity(0.72), in: Circle())
-                    .overlay { LiquidGlassRim(shape: Circle()) }
-                    .glassEffect(.clear.tint(Color.red.opacity(0.65)).interactive(), in: .circle)
-                    .glassEffectID("composer.action", in: glassNS)
-                    .help("停止生成（Esc）")
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .background(Color.red.opacity(0.75), in: Circle())
+                .help("停止生成（Esc）")
+
+                if tuning.useInnerGlassButtons {
+                    stopBtn
+                        .glassEffect(.clear.tint(Color.red.opacity(0.65)).interactive(), in: .circle)
+                        .glassEffectID("composer.action", in: glassNS)
                 } else {
-                    let canSend = !coordinator.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button {
-                        withAnimation(GlassTokens.morphSpring) {
-                            coordinator.sendComposerQuestion()
+                    stopBtn
+                        .overlay {
+                            Circle().strokeBorder(Color.white.opacity(tuning.controlBorderAlpha), lineWidth: 0.6)
                         }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(canSend ? .white : .primary.opacity(0.55))
-                            .frame(width: 32, height: 32)
-                            .contentShape(.circle)
+                }
+            } else {
+                let canSend = !coordinator.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let activeFill: Color = tuning.prominentSolidFill
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.56 : 0.84)
+                    : (colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.78))
+                let idleFill: Color = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+
+                let sendBtn = Button {
+                    withAnimation(GlassTokens.morphSpring) {
+                        coordinator.sendComposerQuestion()
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .background(
-                        canSend
-                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.56 : 0.84)
-                            : (colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.22)),
-                        in: Circle()
-                    )
-                    .overlay { LiquidGlassRim(shape: Circle()).opacity(canSend ? 0.9 : 0.7) }
-                    .glassEffect(
-                        canSend
-                            ? .clear.tint(Color.accentColor.opacity(0.65)).interactive()
-                            : .clear,
-                        in: .circle
-                    )
-                    .glassEffectID("composer.action", in: glassNS)
-                    .help("发送（Enter）")
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(canSend ? .white : .primary.opacity(0.45))
+                        .frame(width: 32, height: 32)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .background(canSend ? activeFill : idleFill, in: Circle())
+                .help("发送（Enter）")
+
+                if tuning.useInnerGlassButtons {
+                    sendBtn
+                        .glassEffect(canSend ? .clear.interactive() : .clear, in: .circle)
+                        .glassEffectID("composer.action", in: glassNS)
+                } else {
+                    sendBtn
+                        .overlay {
+                            if tuning.controlBorderAlpha > 0.001 {
+                                Circle().strokeBorder(
+                                    Color.primary.opacity(canSend ? tuning.controlBorderAlpha + 0.1 : tuning.controlBorderAlpha * 0.7),
+                                    lineWidth: 0.6
+                                )
+                            }
+                        }
                 }
             }
         }

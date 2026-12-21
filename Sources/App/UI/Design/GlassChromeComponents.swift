@@ -55,9 +55,10 @@ struct GlassHeaderIconButton: View {
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
+    private var tuning = GlassTuningConfig.shared
 
     var body: some View {
-        Button(action: action) {
+        let base = Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(foreground)
@@ -66,41 +67,55 @@ struct GlassHeaderIconButton: View {
         }
         .buttonStyle(.plain)
         .background {
-            Circle()
-                .fill(backgroundFill)
+            Circle().fill(backgroundFill)
         }
         .overlay {
-            LiquidGlassRim(shape: Circle())
+            if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
+                Circle().strokeBorder(borderColor, lineWidth: 0.6)
+            }
         }
-        .glassEffect(glassStyle, in: .circle)
         .scaleEffect(isHovering ? 1.06 : 1.0)
         .animation(.spring(duration: 0.18, bounce: 0.22), value: isHovering)
         .onHover { hovering in
             isHovering = hovering
         }
         .help(helpText)
+
+        if tuning.useInnerGlassButtons {
+            base.glassEffect(glassStyle, in: .circle)
+        } else {
+            base
+        }
     }
 
     private var glassStyle: Glass {
         if isActive {
-            return .clear.tint((tintColor ?? Color.accentColor).opacity(0.50)).interactive()
+            return .clear.tint((tintColor ?? Color.accentColor).opacity(0.45)).interactive()
         }
         return .clear.interactive()
     }
 
     private var backgroundFill: Color {
         if isActive {
-            return (tintColor ?? Color.accentColor).opacity(colorScheme == .dark ? 0.36 : 0.26)
+            if tuning.prominentSolidFill {
+                return (tintColor ?? Color.accentColor).opacity(colorScheme == .dark ? 0.50 : 0.72)
+            }
+            return Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16)
         }
         if colorScheme == .dark {
-            return Color.black.opacity(isHovering ? 0.10 : 0.16)
+            return Color.white.opacity(isHovering ? 0.15 : 0.07)
         }
-        return Color.white.opacity(isHovering ? 0.30 : 0.18)
+        return Color.black.opacity(isHovering ? 0.10 : 0.05)
+    }
+
+    private var borderColor: Color {
+        let alpha = tuning.controlBorderAlpha
+        return colorScheme == .dark ? Color.white.opacity(alpha) : Color.black.opacity(alpha * 0.7)
     }
 
     private var foreground: Color {
         if isActive {
-            return .white
+            return colorScheme == .dark ? .white : (tuning.prominentSolidFill ? .white : .primary)
         }
         return isHovering ? .primary : .primary.opacity(0.84)
     }
@@ -115,9 +130,10 @@ struct GlassActionCapsuleButton: View {
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
+    private var tuning = GlassTuningConfig.shared
 
     var body: some View {
-        Button(action: action) {
+        let base = Button(action: action) {
             HStack(spacing: 4.5) {
                 Image(systemName: isSuccess ? "checkmark" : systemImage)
                     .font(.system(size: 11, weight: .semibold))
@@ -133,18 +149,24 @@ struct GlassActionCapsuleButton: View {
         }
         .buttonStyle(.plain)
         .background {
-            Capsule()
-                .fill(backgroundFill)
+            Capsule().fill(backgroundFill)
         }
         .overlay {
-            LiquidGlassRim(shape: Capsule())
+            if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
+                Capsule().strokeBorder(borderColor, lineWidth: 0.65)
+            }
         }
-        .glassEffect(glassStyle, in: .capsule)
         .scaleEffect(isHovering ? 1.03 : 1.0)
         .animation(.spring(duration: 0.20, bounce: 0.2), value: isHovering)
         .animation(.spring(duration: 0.22, bounce: 0.18), value: isSuccess)
         .onHover { hovering in
             isHovering = hovering
+        }
+
+        if tuning.useInnerGlassButtons {
+            base.glassEffect(glassStyle, in: .capsule)
+        } else {
+            base
         }
     }
 
@@ -152,7 +174,7 @@ struct GlassActionCapsuleButton: View {
         if isSuccess {
             return .clear.tint(Color.green.opacity(0.55)).interactive()
         }
-        if isProminent {
+        if isProminent && tuning.prominentSolidFill {
             return .clear.tint(Color.accentColor.opacity(0.52)).interactive()
         }
         return .clear.interactive()
@@ -160,19 +182,29 @@ struct GlassActionCapsuleButton: View {
 
     private var backgroundFill: Color {
         if isSuccess {
-            return Color.green.opacity(colorScheme == .dark ? 0.36 : 0.72)
+            return Color.green.opacity(colorScheme == .dark ? 0.38 : 0.75)
         }
         if isProminent {
-            return Color.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.48 : 0.38) : (isHovering ? 0.85 : 0.76))
+            if tuning.prominentSolidFill {
+                return Color.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.50 : 0.40) : (isHovering ? 0.85 : 0.76))
+            }
+            return colorScheme == .dark
+                ? Color.white.opacity(isHovering ? 0.24 : 0.17)
+                : Color.black.opacity(isHovering ? 0.14 : 0.10)
         }
         if colorScheme == .dark {
-            return Color.black.opacity(isHovering ? 0.12 : 0.20)
+            return Color.white.opacity(isHovering ? 0.14 : 0.075)
         }
-        return Color.white.opacity(isHovering ? 0.34 : 0.20)
+        return Color.black.opacity(isHovering ? 0.09 : 0.05)
+    }
+
+    private var borderColor: Color {
+        let base = tuning.controlBorderAlpha + (isProminent ? 0.06 : 0.0)
+        return colorScheme == .dark ? Color.white.opacity(base) : Color.black.opacity(base * 0.7)
     }
 
     private var foregroundStyle: Color {
-        if isSuccess || isProminent {
+        if isSuccess || (isProminent && tuning.prominentSolidFill) {
             return .white
         }
         return .primary

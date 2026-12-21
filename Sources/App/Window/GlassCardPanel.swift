@@ -3,12 +3,14 @@ import SwiftUI
 import GlintCore
 
 final class GlassCardPanel: NSPanel {
+    let materialView = NSVisualEffectView()
     let glassView = NSGlassEffectView()
     private let containerView = NSView()
     private nonisolated(unsafe) var localMouseUpMonitor: Any?
     private nonisolated(unsafe) var localMouseDownMonitor: Any?
     private nonisolated(unsafe) var localKeyDownMonitor: Any?
     private var lastMouseDownPoint: CGPoint?
+    private var isReduceTransparency = false
 
     var onBodySelectionMouseUp: (() -> Void)?
     var onEscapePressed: (() -> Bool)?
@@ -47,17 +49,24 @@ final class GlassCardPanel: NSPanel {
         containerView.wantsLayer = true
         containerView.layer?.backgroundColor = NSColor.clear.cgColor
 
-        glassView.style = .clear
-        glassView.cornerRadius = GlassTokens.outerCornerRadius
-        glassView.tintColor = nil
-        if #available(macOS 27.0, *) {
-            glassView.effectIsInteractive = true
-        }
+        materialView.blendingMode = .behindWindow
+        materialView.state = .active
+        materialView.wantsLayer = true
+        materialView.layer?.cornerCurve = .continuous
+        materialView.layer?.masksToBounds = true
+        materialView.translatesAutoresizingMaskIntoConstraints = false
+
         glassView.translatesAutoresizingMaskIntoConstraints = false
         glassView.contentView = hostingView
 
+        containerView.addSubview(materialView)
         containerView.addSubview(glassView)
         NSLayoutConstraint.activate([
+            materialView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            materialView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            materialView.topAnchor.constraint(equalTo: containerView.topAnchor),
+            materialView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+
             glassView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             glassView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             glassView.topAnchor.constraint(equalTo: containerView.topAnchor),
@@ -70,7 +79,46 @@ final class GlassCardPanel: NSPanel {
         ])
 
         contentView = containerView
+        applyTuning()
         installLocalMonitors()
+    }
+
+    func applyTuning(_ tuning: GlassTuningConfig = .shared) {
+        let radius = CGFloat(tuning.cornerRadius)
+        glassView.cornerRadius = radius
+        materialView.layer?.cornerRadius = radius
+        materialView.material = tuning.materialKind.nsMaterial
+
+        if isReduceTransparency {
+            materialView.isHidden = true
+            glassView.isHidden = true
+            containerView.layer?.cornerRadius = radius
+            return
+        }
+
+        switch tuning.backdropMode {
+        case .clearOverMaterial:
+            materialView.isHidden = false
+            materialView.alphaValue = CGFloat(tuning.materialAlpha)
+            glassView.style = .clear
+        case .regular:
+            materialView.isHidden = true
+            glassView.style = .regular
+        case .clear:
+            materialView.isHidden = true
+            glassView.style = .clear
+        }
+
+        if tuning.tintAlpha > 0.001 {
+            glassView.tintColor = NSColor(white: CGFloat(tuning.tintGray), alpha: CGFloat(tuning.tintAlpha))
+        } else {
+            glassView.tintColor = nil
+        }
+
+        if #available(macOS 27.0, *) {
+            glassView.effectIsInteractive = tuning.interactiveGlass
+        }
+        glassView.isHidden = false
     }
 
     deinit {
@@ -87,22 +135,27 @@ final class GlassCardPanel: NSPanel {
         case .system:
             appearance = nil
             glassView.appearance = nil
+            materialView.appearance = nil
         case .light:
             let app = NSAppearance(named: .aqua)
             appearance = app
             glassView.appearance = app
+            materialView.appearance = app
         case .dark:
             let app = NSAppearance(named: .darkAqua)
             appearance = app
             glassView.appearance = app
+            materialView.appearance = app
         }
     }
 
     func setReduceTransparency(_ reduced: Bool) {
+        isReduceTransparency = reduced
         if reduced {
+            materialView.isHidden = true
             glassView.isHidden = true
             containerView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            containerView.layer?.cornerRadius = GlassTokens.outerCornerRadius
+            containerView.layer?.cornerRadius = CGFloat(GlassTuningConfig.shared.cornerRadius)
             containerView.layer?.masksToBounds = true
             if let hosting = glassView.contentView {
                 hosting.removeFromSuperview()
@@ -115,7 +168,7 @@ final class GlassCardPanel: NSPanel {
                 ])
             }
         } else {
-            if let hosting = containerView.subviews.first(where: { $0 !== glassView }) {
+            if let hosting = containerView.subviews.first(where: { $0 !== glassView && $0 !== materialView }) {
                 hosting.removeFromSuperview()
                 glassView.contentView = hosting
                 NSLayoutConstraint.activate([
@@ -125,9 +178,9 @@ final class GlassCardPanel: NSPanel {
                     hosting.bottomAnchor.constraint(equalTo: glassView.bottomAnchor)
                 ])
             }
-            glassView.isHidden = false
             containerView.layer?.backgroundColor = NSColor.clear.cgColor
             containerView.layer?.cornerRadius = 0
+            applyTuning()
         }
     }
 

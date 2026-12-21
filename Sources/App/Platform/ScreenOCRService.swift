@@ -77,63 +77,75 @@ final class ScreenOCRService {
     }
 
     nonisolated static func recognizeText(in image: CGImage) async throws -> String {
-        // Prefer macOS 26 structured Document recognition for natural paragraphs and tables.
-        var docRequest = RecognizeDocumentsRequest()
-        docRequest.textRecognitionOptions.automaticallyDetectLanguage = true
-        docRequest.textRecognitionOptions.useLanguageCorrection = true
-
-        if let docObservations = try? await docRequest.perform(on: image),
-           let doc = docObservations.first?.document {
-            let formatted = formatDocument(doc)
-            if !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return formatted
-            }
-        }
-
-        // Fallback to focused text recognition for single-line labels / sparse UI captures.
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
+        textRequest.recognitionLanguages = [
+            Locale.Language(identifier: "zh-Hans"),
+            Locale.Language(identifier: "en-US")
+        ]
         textRequest.automaticallyDetectsLanguage = true
-        textRequest.usesLanguageCorrection = true
+        // Disable aggressive autocorrection so code identifiers, file paths, and symbols stay verbatim.
+        textRequest.usesLanguageCorrection = false
+
         let observations = try await textRequest.perform(on: image)
-        return observations
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return joinLines(observations)
     }
 
-    private nonisolated static func formatDocument(_ container: DocumentObservation.Container) -> String {
-        var blocks: [(y: Double, text: String)] = []
-
-        for paragraph in container.paragraphs {
-            let text = paragraph.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            blocks.append((y: Double(paragraph.boundingRegion.boundingBox.cgRect.maxY), text: text))
+    private nonisolated static func joinLines(_ observations: [RecognizedTextObservation]) -> String {
+        struct LineBox {
+            let text: String
+            let rect: CGRect
         }
 
-        for table in container.tables {
-            var rows: [String] = []
-            for row in table.rows {
-                let cells = row.map { cell in
-                    cell.content.text.transcript
-                        .replacingOccurrences(of: "\n", with: " ")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+        let items: [LineBox] = observations.compactMap { obs in
+            guard let candidate = obs.topCandidates(1).first else { return nil }
+            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return LineBox(text: text, rect: obs.boundingBox.cgRect)
+        }
+        guard !items.isEmpty else { return "" }
+
+        // Sort top-to-bottom (Vision origin is bottom-left), then left-to-right.
+        let sorted = items.sorted { lhs, rhs in
+            let midDiff = lhs.rect.midY - rhs.rect.midY
+            let lineHeight = max(min(lhs.rect.height, rhs.rect.height), 0.008)
+            if abs(midDiff) <= lineHeight * 0.48 {
+                return lhs.rect.minX < rhs.rect.minX
+            }
+            return lhs.rect.midY > rhs.rect.midY
+        }
+
+        var rows: [[LineBox]] = []
+        for item in sorted {
+            if let lastRow = rows.last, let anchor = lastRow.first {
+                let lineHeight = max(min(anchor.rect.height, item.rect.height), 0.008)
+                if abs(anchor.rect.midY - item.rect.midY) <= lineHeight * 0.48 {
+                    rows[rows.count - 1].append(item)
+                    continue
                 }
-                rows.append(cells.joined(separator: "\t"))
             }
-            let joined = rows.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                blocks.append((y: Double(table.boundingRegion.boundingBox.cgRect.maxY), text: joined))
-            }
+            rows.append([item])
         }
 
-        if blocks.isEmpty {
-            return container.text.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let heights = items.map { $0.rect.height }.sorted()
+        let medianHeight = heights[heights.count / 2]
+        var output = ""
 
-        // Sort top-to-bottom in normalized Vision coordinates (origin bottom-left).
-        blocks.sort { $0.y > $1.y }
-        return blocks.map(\.text).joined(separator: "\n\n")
+        for (index, row) in rows.enumerated() {
+            let ordered = row.sorted { $0.rect.minX < $1.rect.minX }
+            let lineText = ordered.map(\.text).joined(separator: " ")
+            if index == 0 {
+                output = lineText
+            } else {
+                let prevBottom = rows[index - 1].map { $0.rect.minY }.min() ?? 0
+                let currTop = ordered.map { $0.rect.maxY }.max() ?? 0
+                let gap = prevBottom - currTop
+                let separator = gap > max(medianHeight * 0.85, 0.018) ? "\n\n" : "\n"
+                output.append(separator)
+                output.append(lineText)
+            }
+        }
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private nonisolated static func decodeOwnedBitmap(from data: Data) -> CGImage? {

@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelController: CardPanelController?
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    #if DEBUG
+    private var debugTuner: DebugGlassTunerController?
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
@@ -31,6 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.panelController = controller
 
+        #if DEBUG
+        let tuner = DebugGlassTunerController { [weak self] mockState in
+            guard let self else { return }
+            self.coordinator.applyMockState(mockState)
+            if self.panelController?.isVisible != true {
+                self.panelController?.show(focusComposer: false)
+            }
+        }
+        self.debugTuner = tuner
+        #endif
+
         setupStatusItem()
 
         hotkeys.onOpenGlint = { [weak self] in
@@ -39,6 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onCaptureOCR = { [weak self] in
             self?.panelController?.triggerOCRCapture()
         }
+        #if DEBUG
+        hotkeys.onToggleDebugTuner = { [weak self] in
+            self?.debugTuner?.toggle()
+        }
+        #endif
         hotkeys.register()
 
         ScreenOCRService.shared.warmUpIfStale()
@@ -104,6 +123,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        #if DEBUG
+        let tunerItem = NSMenuItem(title: "调试：玻璃调参器…", action: #selector(handleOpenDebugTuner), keyEquivalent: "d")
+        tunerItem.keyEquivalentModifierMask = [.option, .shift]
+        tunerItem.target = self
+        menu.addItem(tunerItem)
+        #endif
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出 Glint", action: #selector(handleQuit), keyEquivalent: "q")
@@ -125,6 +151,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleOpenSettings() {
         openSettingsWindow()
     }
+
+    #if DEBUG
+    @objc private func handleOpenDebugTuner() {
+        debugTuner?.toggle()
+    }
+    #endif
 
     @objc private func handleQuit() {
         NSApp.terminate(nil)

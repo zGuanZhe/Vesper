@@ -2,7 +2,6 @@ name: Glint
 options:
   bundleIdPrefix: com.guan
   developmentLanguage: zh-Hans
-  knownRegions: [zh-Hans, en]
 settings:
   base:
     SWIFT_VERSION: "6.0"

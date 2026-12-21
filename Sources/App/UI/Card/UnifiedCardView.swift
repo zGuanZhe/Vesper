@@ -28,7 +28,8 @@ struct UnifiedCardView: View {
                 if coordinator.isRecognizingOCR {
                     ocrLoadingState
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                } else if let context = coordinator.context {
+                } else if let context = coordinator.context,
+                          (coordinator.branchMetadata?.inheritedTurnCount ?? 0) == 0 {
                     ContextWellView(
                         context: context,
                         isExpanded: coordinator.isContextExpanded,

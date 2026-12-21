@@ -29,7 +29,8 @@ struct ConversationFeedView: View {
                         .frame(height: 1)
                         .id("conversation-bottom")
                 }
-                .padding(.vertical, 4)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
                 .onGeometryChange(for: CGFloat.self) { geo in
                     geo.size.height
                 } action: { newHeight in
@@ -39,6 +40,19 @@ struct ConversationFeedView: View {
                 }
             }
             .frame(height: min(max(measuredContentHeight, 44), GlassTokens.maxConversationHeight))
+            .mask {
+                if measuredContentHeight > GlassTokens.maxConversationHeight {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 12)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 10)
+                    }
+                } else {
+                    Color.black
+                }
+            }
             .onScrollGeometryChange(for: Bool.self) { geo in
                 let distanceFromBottom = geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height
                 return distanceFromBottom > 48

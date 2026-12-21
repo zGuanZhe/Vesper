@@ -87,7 +87,7 @@ struct GlintCoreTests {
         #expect(userContent?.last?["type"] as? String == "image_url")
     }
 
-    @Test("ActionRegistry prioritizes sub-selection over full context")
+    @Test("ActionRegistry prioritizes sub-selection over full context with natural prompt")
     func actionPrioritizesSubSelection() {
         let ctx = CapturedContext(origin: .screenOCR, text: "Full OCR paragraph with entropy term.")
         let sub = SubSelection(text: "entropy", surroundingText: ctx.text, origin: .context)
@@ -100,10 +100,25 @@ struct GlintCoreTests {
         if case .runPrompt(_, let tag, let prompt, let quote, _) = cmd {
             #expect(tag == "explain")
             #expect(quote == "entropy")
-            #expect(prompt.contains("<quote>"))
-            #expect(prompt.contains("<surrounding>"))
+            #expect(prompt.contains("「entropy」"))
+            #expect(prompt.contains("Full OCR paragraph"))
+            #expect(!prompt.contains("<quote>"))
+            #expect(!prompt.contains("<context>"))
+            #expect(!prompt.contains("<surrounding>"))
         } else {
             Issue.record("Expected runPrompt command")
+        }
+    }
+
+    @Test("PromptTemplates produce natural prompts without leaking XML tags")
+    func promptsContainNoXMLScaffolding() {
+        let t = PromptTemplates.translatePrompt(text: "Focus input", preferredLanguage: "简体中文")
+        let e = PromptTemplates.explainPrompt(text: "聚焦输入框")
+        let q = PromptTemplates.questionPrompt(question: "这是什么？", context: "示例原文", attachedQuote: "示例")
+        for output in [t, e, q, PromptTemplates.defaultSystemPrompt] {
+            #expect(!output.contains("<context>"))
+            #expect(!output.contains("<quote>"))
+            #expect(!output.contains("<surrounding>"))
         }
     }
 
@@ -198,5 +213,34 @@ struct GlintCoreTests {
             #expect(slots[i].maxX + 7.9 <= slots[i + 1].x)
             #expect(slots[i].width >= 296)
         }
+    }
+
+    @Test("ReasoningStreamFilter handles multiple case-insensitive think blocks")
+    func reasoningMultipleBlocks() {
+        var filter = ReasoningStreamFilter()
+        let out = filter.pushContent("<THINK>a</THINK>hello <think>b</think>world")
+        let tail = filter.finish()
+        #expect(out.reasoning + tail.reasoning == "ab")
+        #expect(out.content + tail.content == "hello world")
+    }
+
+    @Test("RibbonLayoutSolver clamps 5 branches cleanly within screen bounds")
+    func ribbonFiveBranchesStayInBounds() {
+        let items = (0..<5).map { _ in
+            RibbonItemSpec(id: UUID(), idealWidth: 356, minWidth: 296, height: 220)
+        }
+        let slots = RibbonLayoutSolver.solve(
+            items: items,
+            anchorIndex: 2,
+            anchorMinX: 600,
+            anchorTopY: 820,
+            visibleMinX: 0,
+            visibleMaxX: 1440,
+            visibleMinY: 0,
+            visibleMaxY: 900
+        )
+        #expect(slots.count == 5)
+        #expect(slots.first!.x >= 16)
+        #expect(slots.last!.maxX <= 1424)
     }
 }

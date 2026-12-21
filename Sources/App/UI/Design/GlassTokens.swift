@@ -7,8 +7,8 @@ enum GlassTokens {
     static let innerCornerRadius: CGFloat = 14
     static let chipCornerRadius: CGFloat = 12
 
-    static let compactWidth: CGFloat = 376
-    static let expandedWidth: CGFloat = 456
+    static let compactWidth: CGFloat = 384
+    static let expandedWidth: CGFloat = 468
     static let minPanelHeight: CGFloat = 118
     static let maxPanelHeight: CGFloat = 620
     static let headerHeight: CGFloat = 42

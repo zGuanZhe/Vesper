@@ -6,6 +6,7 @@ struct SubSelectionBarView: View {
     let namespace: Namespace.ID
     let onTranslate: () -> Void
     let onExplain: () -> Void
+    let onBranchExplain: () -> Void
     let onClear: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -85,8 +86,27 @@ struct SubSelectionBarView: View {
             }
         }
 
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
+        let branchBtn = Button(action: onBranchExplain) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 26, height: 26)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07),
+            in: Circle()
+        )
+        .overlay {
+            if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
+                Circle().strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.8), lineWidth: 0.6)
+            }
+        }
+        .help("在旁边新开分支窗口解释此概念")
+
+        GlassEffectContainer(spacing: 5) {
+            HStack(spacing: 5) {
                 if tuning.useInnerGlassButtons {
                     chip
                         .glassEffect(.clear, in: .capsule)
@@ -107,9 +127,14 @@ struct SubSelectionBarView: View {
                         .glassEffect(.clear.interactive(), in: .capsule)
                         .glassEffectID("subquote.explain", in: namespace)
                         .glassEffectTransition(.materialize)
+                    branchBtn
+                        .glassEffect(.clear.interactive(), in: .circle)
+                        .glassEffectID("subquote.branch", in: namespace)
+                        .glassEffectTransition(.materialize)
                 } else {
                     translateBtn
                     explainBtn
+                    branchBtn
                 }
             }
         }

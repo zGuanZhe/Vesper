@@ -5,18 +5,23 @@ import GlintCore
 @MainActor
 final class CardPanelController {
     let coordinator: CardSessionCoordinator
-    private let selectionService = SelectionCaptureService()
+    let isBranch: Bool
+
     private let ownSelectionReader = OwnWindowSelectionReader()
     private var panel: GlassCardPanel?
     private var lastDesiredHeight: CGFloat = GlassTokens.minPanelHeight
-    private var focusComposerRequestToken: Int = 0
     private var selectionProbeTask: Task<Void, Never>?
-    private var reduceTransparencyObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var reduceTransparencyObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
 
     var onOpenSettings: (() -> Void)?
+    var onDidBecomeKey: (() -> Void)?
+    var onDidHide: (() -> Void)?
 
-    init(coordinator: CardSessionCoordinator) {
+    init(coordinator: CardSessionCoordinator, isBranch: Bool = false) {
         self.coordinator = coordinator
+        self.isBranch = isBranch
+
         coordinator.onRequestDismiss = { [weak self] in
             self?.hide()
         }
@@ -28,18 +33,6 @@ final class CardPanelController {
         }
         coordinator.onPinChanged = { [weak self] pinned in
             self?.panel?.level = pinned ? .statusBar : .floating
-        }
-        GlassTuningConfig.shared.onChange = { [weak self] in
-            self?.panel?.applyTuning()
-        }
-
-        selectionService.isEnabled = { [weak self] in
-            guard let self else { return false }
-            return self.isVisible && self.coordinator.settingsStore.settings.autoCaptureSelectionWhileOpen
-        }
-        selectionService.isOwnWindowKey = { [weak self] in
-            guard let self else { return false }
-            return self.panel?.isKeyWindow ?? false
         }
 
         reduceTransparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -53,8 +46,34 @@ final class CardPanelController {
         }
     }
 
+    deinit {
+        if let reduceTransparencyObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(reduceTransparencyObserver)
+        }
+        if let keyWindowObserver {
+            NotificationCenter.default.removeObserver(keyWindowObserver)
+        }
+    }
+
     var isVisible: Bool {
         panel?.isVisible ?? false
+    }
+
+    var isKeyWindow: Bool {
+        panel?.isKeyWindow ?? false
+    }
+
+    var currentFrame: NSRect? {
+        panel?.frame
+    }
+
+    func applyGlassTuning() {
+        panel?.applyTuning()
+    }
+
+    func receiveExternalSelection(_ captured: CapturedContext) {
+        coordinator.receiveExternalSelection(captured)
+        resizePanelToFit(height: lastDesiredHeight, animated: true)
     }
 
     func toggleFromHotkey() {
@@ -83,47 +102,33 @@ final class CardPanelController {
             size: CGSize(width: targetWidth, height: targetHeight)
         )
 
-        if !panel.isVisible {
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            let startFrame = NSRect(
-                x: origin.x,
-                y: reduceMotion ? origin.y : origin.y + 8,
-                width: targetWidth,
-                height: targetHeight
-            )
-            panel.setFrame(startFrame, display: false)
-            panel.alphaValue = 0
-            panel.makeKeyAndOrderFront(nil)
+        presentPanel(
+            panel,
+            origin: origin,
+            size: CGSize(width: targetWidth, height: targetHeight),
+            focusComposer: shouldFocus
+        )
+    }
 
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = reduceMotion ? 0.08 : 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(
-                    NSRect(origin: origin, size: CGSize(width: targetWidth, height: targetHeight)),
-                    display: true
-                )
-            }
-        } else {
-            panel.makeKeyAndOrderFront(nil)
-            resizePanelToFit(height: targetHeight, animated: true)
-        }
-
-        if shouldFocus {
-            focusComposer()
-        }
-
-        selectionService.start { [weak self] captured in
-            self?.coordinator.receiveExternalSelection(captured)
-            self?.resizePanelToFit(height: self?.lastDesiredHeight ?? GlassTokens.minPanelHeight, animated: true)
-        }
+    func showAtOrigin(_ origin: CGPoint, initialSize: CGSize, focusComposer shouldFocus: Bool = true) {
+        let panel = ensurePanel()
+        panel.updateAppearance(coordinator.settingsStore.settings.appearance)
+        syncAccessibilitySurface()
+        lastDesiredHeight = initialSize.height
+        presentPanel(panel, origin: origin, size: initialSize, focusComposer: shouldFocus)
     }
 
     func hide() {
-        guard let panel, panel.isVisible else { return }
-        selectionService.stop()
+        guard let panel, panel.isVisible else {
+            onDidHide?()
+            return
+        }
         selectionProbeTask?.cancel()
-        coordinator.markHidden()
+        if isBranch {
+            coordinator.cancelAndCleanupForClose()
+        } else {
+            coordinator.markHidden()
+        }
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let currentFrame = panel.frame
@@ -139,20 +144,20 @@ final class CardPanelController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
             panel.animator().setFrame(targetFrame, display: true)
-        }, completionHandler: { [weak panel] in
+        }, completionHandler: { [weak self, weak panel] in
             MainActor.assumeIsolated {
                 panel?.orderOut(nil)
                 panel?.alphaValue = 1
+                self?.onDidHide?()
             }
         })
     }
 
-    func triggerOCRCapture() {
+    func triggerOCRCapture(onVisibilityChange: @escaping @MainActor () -> Void = {}) {
         let wasVisible = isVisible
         if wasVisible {
-            // Temporarily hide so our own card isn't accidentally captured inside the screenshot.
             panel?.orderOut(nil)
-            selectionService.stop()
+            onVisibilityChange()
         }
 
         Task { @MainActor [weak self] in
@@ -161,12 +166,14 @@ final class CardPanelController {
                 guard let capture = try await ScreenOCRService.shared.captureRegion() else {
                     if wasVisible {
                         self.show(focusComposer: false)
+                        onVisibilityChange()
                     }
                     return
                 }
 
                 self.coordinator.beginOCRCaptureState()
                 self.show(near: capture.releasePoint, focusComposer: false)
+                onVisibilityChange()
 
                 let text = try await ScreenOCRService.recognizeText(in: capture.image)
                 self.coordinator.finishOCRCapture(text: text, imageData: capture.pngData)
@@ -175,6 +182,7 @@ final class CardPanelController {
                 self.coordinator.cancelOCRCapture()
                 self.coordinator.errorMessage = "截图识别失败：\(error.localizedDescription)"
                 self.show(focusComposer: false)
+                onVisibilityChange()
             }
         }
     }
@@ -194,19 +202,52 @@ final class CardPanelController {
     }
 
     func focusComposer() {
-        focusComposerRequestToken &+= 1
         panel?.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .glintFocusComposer, object: nil)
+        NotificationCenter.default.post(name: .glintFocusComposer, object: coordinator.windowID)
     }
 
     // MARK: - Private
+
+    private func presentPanel(
+        _ panel: GlassCardPanel,
+        origin: CGPoint,
+        size: CGSize,
+        focusComposer shouldFocus: Bool
+    ) {
+        if !panel.isVisible {
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let startFrame = NSRect(
+                x: isBranch && !reduceMotion ? origin.x - 10 : origin.x,
+                y: reduceMotion ? origin.y : (isBranch ? origin.y : origin.y + 8),
+                width: size.width,
+                height: size.height
+            )
+            panel.setFrame(startFrame, display: false)
+            panel.alphaValue = 0
+            panel.makeKeyAndOrderFront(nil)
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = reduceMotion ? 0.08 : 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().alphaValue = 1
+                panel.animator().setFrame(NSRect(origin: origin, size: size), display: true)
+            }
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+            resizePanelToFit(height: size.height, animated: true)
+        }
+
+        if shouldFocus {
+            focusComposer()
+        }
+    }
 
     private var preferredWidth: CGFloat {
         switch coordinator.phase {
         case .streaming, .conversing:
             return GlassTokens.expandedWidth
         default:
-            return GlassTokens.compactWidth
+            return isBranch ? GlassTokens.expandedWidth : GlassTokens.compactWidth
         }
     }
 
@@ -230,7 +271,7 @@ final class CardPanelController {
             }
         )
 
-        let rect = NSRect(x: 0, y: 0, width: GlassTokens.compactWidth, height: GlassTokens.minPanelHeight)
+        let rect = NSRect(x: 0, y: 0, width: preferredWidth, height: GlassTokens.minPanelHeight)
         let newPanel = GlassCardPanel(contentRect: rect, rootView: rootView)
         newPanel.level = coordinator.isPinned ? .statusBar : .floating
         newPanel.onBodySelectionMouseUp = { [weak self] in
@@ -265,6 +306,16 @@ final class CardPanelController {
             }
         }
 
+        keyWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: newPanel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.onDidBecomeKey?()
+            }
+        }
+
         panel = newPanel
         return newPanel
     }
@@ -272,10 +323,10 @@ final class CardPanelController {
     private func scheduleOwnSelectionProbe() {
         selectionProbeTask?.cancel()
         selectionProbeTask = Task { @MainActor [weak self] in
-            // Give SwiftUI/Textual selection state a tick to settle after mouseUp.
+            // Let Textual/SwiftUI settle selection range after mouseUp, then read strictly on @MainActor.
             try? await Task.sleep(for: .milliseconds(35))
             guard !Task.isCancelled, let self, let panel = self.panel, panel.isVisible else { return }
-            if let selected = await self.ownSelectionReader.selectedText(in: panel) {
+            if let selected = self.ownSelectionReader.selectedText(in: panel) {
                 self.coordinator.receiveOwnWindowSelection(selected)
             }
         }

@@ -5,6 +5,8 @@ struct IMEComposerTextView: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var onSubmit: () -> Void
+    var onBranchSubmit: () -> Void = {}
+    var focusWindowID: UUID
     @Binding var measuredHeight: CGFloat
 
     static let minHeight: CGFloat = 22
@@ -26,6 +28,9 @@ struct IMEComposerTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
+        }
+        textView.onBranchSubmit = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onBranchSubmit()
         }
         textView.drawsBackground = false
         textView.isRichText = false
@@ -89,9 +94,13 @@ struct IMEComposerTextView: NSViewRepresentable {
                 forName: .glintFocusComposer,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notification in
+                let targetID = notification.object as? UUID
                 MainActor.assumeIsolated {
-                    guard let textView = self?.textView, let window = textView.window else { return }
+                    guard let self, let textView = self.textView, let window = textView.window else { return }
+                    if let targetID, targetID != self.parent.focusWindowID {
+                        return
+                    }
                     window.makeFirstResponder(textView)
                 }
             }
@@ -126,6 +135,7 @@ struct IMEComposerTextView: NSViewRepresentable {
 final class ComposerNSTextView: NSTextView {
     var placeholderString: String = ""
     var onSubmit: (() -> Void)?
+    var onBranchSubmit: (() -> Void)?
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -151,6 +161,10 @@ final class ComposerNSTextView: NSTextView {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if flags.contains(.shift) {
                 insertNewline(nil)
+                return
+            }
+            if flags.contains(.command), flags.intersection([.option, .control]).isEmpty {
+                onBranchSubmit?()
                 return
             }
             if flags.intersection([.command, .option, .control]).isEmpty {

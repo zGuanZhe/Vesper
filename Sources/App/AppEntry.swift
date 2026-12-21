@@ -16,9 +16,8 @@ struct GlintApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsStore = SettingsStore.shared
-    private let coordinator = CardSessionCoordinator()
+    private let workspace = CardWorkspaceManager()
     private let hotkeys = HotkeyController()
-    private var panelController: CardPanelController?
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     #if DEBUG
@@ -28,19 +27,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
 
-        let controller = CardPanelController(coordinator: coordinator)
-        controller.onOpenSettings = { [weak self] in
+        workspace.onOpenSettings = { [weak self] in
             self?.openSettingsWindow()
         }
-        self.panelController = controller
 
         #if DEBUG
         let tuner = DebugGlassTunerController { [weak self] mockState in
-            guard let self else { return }
-            self.coordinator.applyMockState(mockState)
-            if self.panelController?.isVisible != true {
-                self.panelController?.show(focusComposer: false)
-            }
+            self?.workspace.applyMockState(mockState)
         }
         self.debugTuner = tuner
         #endif
@@ -48,10 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
 
         hotkeys.onOpenGlint = { [weak self] in
-            self?.panelController?.toggleFromHotkey()
+            self?.workspace.togglePrimaryFromHotkey()
         }
         hotkeys.onCaptureOCR = { [weak self] in
-            self?.panelController?.triggerOCRCapture()
+            self?.workspace.triggerOCRCapture()
         }
         #if DEBUG
         hotkeys.onToggleDebugTuner = { [weak self] in
@@ -141,11 +134,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleOpenCard() {
-        panelController?.toggleFromHotkey()
+        workspace.togglePrimaryFromHotkey()
     }
 
     @objc private func handleCaptureOCR() {
-        panelController?.triggerOCRCapture()
+        workspace.triggerOCRCapture()
     }
 
     @objc private func handleOpenSettings() {
@@ -172,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = SettingsView(
             settingsStore: settingsStore,
             onAppearanceChange: { [weak self] mode in
-                self?.panelController?.updateAppearance(mode)
+                self?.workspace.updateAppearance(mode)
             }
         )
         let hosting = NSHostingController(rootView: view)

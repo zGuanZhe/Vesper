@@ -130,4 +130,21 @@ struct GlintCoreTests {
         #expect(settings.effectiveModel(forVision: true) == "glm-5.4")
         #expect(settings.effectiveModel(forVision: false) == "deepseek-v4.1-flash")
     }
+
+    @Test("BranchMetadata formats depth badges and counts inherited user turns")
+    func branchMetadataStats() {
+        let history = [
+            ConversationMessage(role: .user, displayText: "q1"),
+            ConversationMessage(role: .assistant, displayText: "a1"),
+            ConversationMessage(role: .user, displayText: "q2"),
+            ConversationMessage(role: .assistant, displayText: "a2")
+        ]
+        let b1 = BranchMetadata(parentSessionID: UUID(), depth: 1, anchorLabel: "  Liquid Glass ", inheritedMessages: history)
+        #expect(b1.badgeTitle == "分支")
+        #expect(b1.inheritedTurnCount == 2)
+        #expect(b1.anchorLabel == "Liquid Glass")
+
+        let b2 = BranchMetadata(parentSessionID: UUID(), depth: 2, inheritedMessages: history)
+        #expect(b2.badgeTitle == "分支 2")
+    }
 }

@@ -6,12 +6,15 @@ import GlintCore
 @Observable
 @MainActor
 final class CardSessionCoordinator {
+    let windowID: UUID = UUID()
     let settingsStore: SettingsStore
     let sessionStore: any SessionStoreProtocol
     var actionRegistry: ActionRegistry
 
     var phase: CardDisplayPhase = .hidden
     var sessionID: UUID = UUID()
+    var branchMetadata: BranchMetadata?
+    var isInheritedHistoryExpanded: Bool = false
     var context: CapturedContext?
     var isContextExpanded: Bool = true
     var messages: [ConversationMessage] = []
@@ -27,6 +30,7 @@ final class CardSessionCoordinator {
     var onRequestFocusComposer: (() -> Void)?
     var onRequestOpenSettings: (() -> Void)?
     var onPinChanged: ((Bool) -> Void)?
+    var onRequestBranch: ((BranchLaunchRequest) -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -72,7 +76,29 @@ final class CardSessionCoordinator {
     }
 
     var hasActiveContent: Bool {
-        (context?.hasText ?? false) || (context?.hasImage ?? false) || !messages.isEmpty
+        (context?.hasText ?? false)
+            || (context?.hasImage ?? false)
+            || !messages.isEmpty
+            || branchMetadata != nil
+    }
+
+    var isBranchWindow: Bool {
+        branchMetadata != nil
+    }
+
+    var canSendInCurrent: Bool {
+        !isStreaming && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Branching makes sense whenever the card already has context/messages (or a sub-selection),
+    /// and the user has either typed a question or highlighted a concept to fork.
+    var showBranchButton: Bool {
+        hasActiveContent || subSelection != nil
+    }
+
+    var canTriggerBranch: Bool {
+        let hasTyped = !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return showBranchButton && (hasTyped || subSelection != nil)
     }
 
     // MARK: - Lifecycle & Inputs
@@ -251,7 +277,7 @@ final class CardSessionCoordinator {
         guard !isStreaming else { return }
 
         let quote = subSelection?.text
-        let includeContext = messages.isEmpty ? context?.trimmedText : nil
+        let includeContext = (messages.isEmpty && (branchMetadata?.inheritedMessages.isEmpty ?? true)) ? context?.trimmedText : nil
         let prompt = PromptTemplates.questionPrompt(
             question: question,
             context: includeContext,
@@ -268,6 +294,123 @@ final class CardSessionCoordinator {
             attachedQuote: quote,
             modelOverride: nil
         )
+    }
+
+    func sendBranchFromComposer() {
+        let question = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quote = subSelection
+        guard !question.isEmpty || quote != nil else { return }
+
+        let inheritedHistory = fullHistorySnapshotForBranch()
+        let nextDepth = (branchMetadata?.depth ?? 0) + 1
+        let anchor = quote?.text ?? (question.isEmpty ? nil : question)
+
+        let displayText: String
+        let promptText: String
+        let actionTag: String?
+        let attachedQuote: String?
+
+        if !question.isEmpty {
+            let includeRootContext = inheritedHistory.isEmpty ? context?.trimmedText : nil
+            displayText = question
+            promptText = PromptTemplates.questionPrompt(
+                question: question,
+                context: includeRootContext,
+                attachedQuote: quote?.text
+            )
+            actionTag = nil
+            attachedQuote = quote?.text
+        } else if let quote {
+            displayText = "解释"
+            promptText = PromptTemplates.explainPrompt(
+                text: quote.text,
+                surrounding: quote.surroundingText
+            )
+            actionTag = "explain"
+            attachedQuote = quote.text
+        } else {
+            return
+        }
+
+        // Leave parent conversation untouched; only clear parent's transient composer & sub-selection.
+        composerText = ""
+        subSelection = nil
+
+        let metadata = BranchMetadata(
+            parentSessionID: sessionID,
+            depth: nextDepth,
+            anchorLabel: anchor,
+            inheritedMessages: inheritedHistory
+        )
+        let request = BranchLaunchRequest(
+            metadata: metadata,
+            inheritedContext: context,
+            displayText: displayText,
+            promptText: promptText,
+            actionTag: actionTag,
+            attachedQuote: attachedQuote
+        )
+        onRequestBranch?(request)
+    }
+
+    func branchExplainSubSelection() {
+        guard let quote = subSelection else { return }
+        let inheritedHistory = fullHistorySnapshotForBranch()
+        let nextDepth = (branchMetadata?.depth ?? 0) + 1
+        let prompt = PromptTemplates.explainPrompt(text: quote.text, surrounding: quote.surroundingText)
+        subSelection = nil
+
+        let metadata = BranchMetadata(
+            parentSessionID: sessionID,
+            depth: nextDepth,
+            anchorLabel: quote.text,
+            inheritedMessages: inheritedHistory
+        )
+        let request = BranchLaunchRequest(
+            metadata: metadata,
+            inheritedContext: context,
+            displayText: "解释",
+            promptText: prompt,
+            actionTag: "explain",
+            attachedQuote: quote.text
+        )
+        onRequestBranch?(request)
+    }
+
+    func bootstrapAsBranch(from request: BranchLaunchRequest) {
+        cancelStreamInternal()
+        sessionID = UUID()
+        branchMetadata = request.metadata
+        isInheritedHistoryExpanded = false
+        context = request.inheritedContext
+        isContextExpanded = false
+        messages = []
+        subSelection = nil
+        composerText = ""
+        errorMessage = nil
+        isRecognizingOCR = false
+
+        sendTurn(
+            displayText: request.displayText,
+            promptText: request.promptText,
+            actionTag: request.actionTag,
+            attachedQuote: request.attachedQuote,
+            modelOverride: nil
+        )
+    }
+
+    private func fullHistorySnapshotForBranch() -> [ConversationMessage] {
+        var combined: [ConversationMessage] = branchMetadata?.inheritedMessages ?? []
+        let settled = messages.compactMap { msg -> ConversationMessage? in
+            if msg.role == .assistant && msg.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+            var copy = msg
+            copy.isStreaming = false
+            return copy
+        }
+        combined.append(contentsOf: settled)
+        return combined
     }
 
     func retryLastTurn() {
@@ -371,10 +514,11 @@ final class CardSessionCoordinator {
 
         let model = modelOverride ?? settingsStore.settings.effectiveModel(forVision: false)
         let systemPrompt = PromptTemplates.systemPrompt(override: settingsStore.settings.systemPromptOverride)
+        let fullMessages = (branchMetadata?.inheritedMessages ?? []) + history
         let request = ChatRequest(
             model: model,
             systemPrompt: systemPrompt,
-            messages: history
+            messages: fullMessages
         )
         let provider = settingsStore.makeProvider()
 
@@ -463,8 +607,17 @@ final class CardSessionCoordinator {
         flushTask = nil
     }
 
+    func cancelAndCleanupForClose() {
+        flushBufferedDeltas()
+        cancelStreamInternal()
+        persistCurrentSession()
+        phase = .hidden
+    }
+
     private func resetSessionState() {
         sessionID = UUID()
+        branchMetadata = nil
+        isInheritedHistoryExpanded = false
         context = nil
         isContextExpanded = true
         messages = []

@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        let openItem = NSMenuItem(title: "打开 Glint 浮卡", action: #selector(handleOpenCard), keyEquivalent: "a")
+        let openItem = NSMenuItem(title: "发起新对话", action: #selector(handleOpenCard), keyEquivalent: "a")
         openItem.keyEquivalentModifierMask = [.option]
         openItem.target = self
         menu.addItem(openItem)

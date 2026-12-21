@@ -18,7 +18,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("快捷键") {
-                KeyboardShortcuts.Recorder("唤出浮卡 / 划词捕获：", name: .openGlint)
+                KeyboardShortcuts.Recorder("发起新对话 / 划词捕获：", name: .openGlint)
                 KeyboardShortcuts.Recorder("截图文字识别（OCR）：", name: .captureOCR)
             }
 

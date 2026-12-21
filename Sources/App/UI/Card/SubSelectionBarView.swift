@@ -3,10 +3,11 @@ import GlintCore
 
 struct SubSelectionBarView: View {
     let subSelection: SubSelection
+    let defaultToBranch: Bool
     let namespace: Namespace.ID
     let onTranslate: () -> Void
     let onExplain: () -> Void
-    let onBranchExplain: () -> Void
+    let onAlternateAction: () -> Void
     let onClear: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -48,8 +49,8 @@ struct SubSelectionBarView: View {
 
         let translateBtn = Button(action: onTranslate) {
             HStack(spacing: 3.5) {
-                Image(systemName: "character.bubble")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Image(systemName: defaultToBranch ? "arrow.triangle.branch" : "character.bubble")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tuning.prominentSolidFill ? .white : GlassTokens.primaryBlue)
                 Text("翻译")
                     .font(.system(size: 11, weight: .medium))
@@ -72,11 +73,12 @@ struct SubSelectionBarView: View {
                 Capsule().strokeBorder(GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.42 : 0.30), lineWidth: 0.6)
             }
         }
+        .help(defaultToBranch ? "在旁边新开分支窗口翻译选中片段" : "翻译选中片段")
 
         let explainBtn = Button(action: onExplain) {
             HStack(spacing: 3.5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Image(systemName: defaultToBranch ? "arrow.triangle.branch" : "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(GlassTokens.branchViolet)
                 Text("解释")
                     .font(.system(size: 11, weight: .medium))
@@ -95,25 +97,31 @@ struct SubSelectionBarView: View {
                 Capsule().strokeBorder(GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.38 : 0.28), lineWidth: 0.6)
             }
         }
+        .help(defaultToBranch ? "在旁边新开分支窗口解释选中片段" : "解释选中片段")
 
-        let branchBtn = Button(action: onBranchExplain) {
-            Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(GlassTokens.branchViolet)
+        let altBtn = Button(action: onAlternateAction) {
+            Image(systemName: defaultToBranch ? "arrow.down" : "arrow.triangle.branch")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(defaultToBranch ? Color.secondary : GlassTokens.branchViolet)
                 .frame(width: 25, height: 25)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .background(
-            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.24 : 0.15),
+            (defaultToBranch ? Color.primary : GlassTokens.branchViolet)
+                .opacity(defaultToBranch ? (colorScheme == .dark ? 0.10 : 0.07) : (colorScheme == .dark ? 0.24 : 0.15)),
             in: Circle()
         )
         .overlay {
             if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
-                Circle().strokeBorder(GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.48 : 0.34), lineWidth: 0.6)
+                Circle().strokeBorder(
+                    (defaultToBranch ? Color.primary : GlassTokens.branchViolet)
+                        .opacity(defaultToBranch ? 0.20 : (colorScheme == .dark ? 0.48 : 0.34)),
+                    lineWidth: 0.6
+                )
             }
         }
-        .help("在旁边新开分支窗口解释此概念")
+        .help(defaultToBranch ? "改为在当前对话中直接解释" : "改为在旁边新开分支窗口解释")
 
         GlassEffectContainer(spacing: 5) {
             HStack(spacing: 5) {
@@ -137,14 +145,14 @@ struct SubSelectionBarView: View {
                         .glassEffect(.clear.interactive(), in: .capsule)
                         .glassEffectID("subquote.explain", in: namespace)
                         .glassEffectTransition(.materialize)
-                    branchBtn
+                    altBtn
                         .glassEffect(.clear.interactive(), in: .circle)
-                        .glassEffectID("subquote.branch", in: namespace)
+                        .glassEffectID("subquote.alt", in: namespace)
                         .glassEffectTransition(.materialize)
                 } else {
                     translateBtn
                     explainBtn
-                    branchBtn
+                    altBtn
                 }
             }
         }

@@ -1,3 +1,5 @@
+import AppKit
+import ApplicationServices
 import SwiftUI
 import GlintCore
 
@@ -88,22 +90,36 @@ struct UnifiedCardView: View {
                 }
 
                 if let subSelection = coordinator.subSelection {
+                    let branchByDefault = coordinator.shouldBranchSubSelectionByDefault
                     SubSelectionBarView(
                         subSelection: subSelection,
+                        defaultToBranch: branchByDefault,
                         namespace: glassNS,
                         onTranslate: {
                             withAnimation(GlassTokens.morphSpring) {
-                                coordinator.triggerAction(BuiltinActions.translate)
+                                if branchByDefault {
+                                    coordinator.branchTranslateSubSelection()
+                                } else {
+                                    coordinator.triggerAction(BuiltinActions.translate)
+                                }
                             }
                         },
                         onExplain: {
                             withAnimation(GlassTokens.morphSpring) {
-                                coordinator.triggerAction(BuiltinActions.explain)
+                                if branchByDefault {
+                                    coordinator.branchExplainSubSelection()
+                                } else {
+                                    coordinator.triggerAction(BuiltinActions.explain)
+                                }
                             }
                         },
-                        onBranchExplain: {
+                        onAlternateAction: {
                             withAnimation(GlassTokens.morphSpring) {
-                                coordinator.branchExplainSubSelection()
+                                if branchByDefault {
+                                    coordinator.triggerAction(BuiltinActions.explain)
+                                } else {
+                                    coordinator.branchExplainSubSelection()
+                                }
                             }
                         },
                         onClear: {
@@ -285,24 +301,56 @@ struct UnifiedCardView: View {
     }
 
     private var readyHintBar: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "hand.point.up.left")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.tertiary)
-            Text("直接输入提问，或去其他应用划词自动附着 · ⌥S 截图识字")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background {
-            RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
-                .strokeBorder(
-                    Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10),
-                    style: StrokeStyle(lineWidth: 0.8, dash: [4, 3])
-                )
+        let trusted = AXIsProcessTrusted()
+        return Group {
+            if !trusted {
+                Button {
+                    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                    AXIsProcessTrustedWithOptions(options)
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(GlassTokens.pinAmber)
+                        Text("未获辅助功能权限，无法自动捕获外部划词 · 点此去授权")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(GlassTokens.pinAmber.opacity(colorScheme == .dark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
+                            .strokeBorder(GlassTokens.pinAmber.opacity(0.42), lineWidth: 0.65)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 7) {
+                    Image(systemName: "hand.point.up.left")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text("直接提问，或去其他应用划词自动附着 · ⌥S 截图识字")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background {
+                    RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
+                        .strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10),
+                            style: StrokeStyle(lineWidth: 0.8, dash: [4, 3])
+                        )
+                }
+            }
         }
     }
 

@@ -96,6 +96,10 @@ final class CardSessionCoordinator {
         hasActiveContent || subSelection != nil
     }
 
+    var shouldBranchSubSelectionByDefault: Bool {
+        !messages.isEmpty || subSelection?.origin == .answer
+    }
+
     var canTriggerBranch: Bool {
         let hasTyped = !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return showBranchButton && (hasTyped || subSelection != nil)
@@ -349,6 +353,34 @@ final class CardSessionCoordinator {
             promptText: promptText,
             actionTag: actionTag,
             attachedQuote: attachedQuote
+        )
+        onRequestBranch?(request)
+    }
+
+    func branchTranslateSubSelection() {
+        guard let quote = subSelection else { return }
+        let inheritedHistory = fullHistorySnapshotForBranch()
+        let nextDepth = (branchMetadata?.depth ?? 0) + 1
+        let prompt = PromptTemplates.translatePrompt(
+            text: quote.text,
+            preferredLanguage: settingsStore.settings.preferredTranslationLanguage,
+            surrounding: quote.surroundingText
+        )
+        subSelection = nil
+
+        let metadata = BranchMetadata(
+            parentSessionID: sessionID,
+            depth: nextDepth,
+            anchorLabel: quote.text,
+            inheritedMessages: inheritedHistory
+        )
+        let request = BranchLaunchRequest(
+            metadata: metadata,
+            inheritedContext: context,
+            displayText: "翻译",
+            promptText: prompt,
+            actionTag: "translate",
+            attachedQuote: quote.text
         )
         onRequestBranch?(request)
     }

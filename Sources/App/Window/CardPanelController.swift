@@ -141,17 +141,32 @@ final class CardPanelController {
         resizePanelToFit(height: lastDesiredHeight, animated: true)
     }
 
-    func toggleFromHotkey() {
+    /// ⌥A always initiates a fresh conversation (saving the previous one for ⌘Z restore).
+    /// Pressing ⌥A again while already on an empty focused card smoothly dismisses it.
+    func startNewConversationFromHotkey() {
         if let panel, panel.isVisible {
-            if panel.isKeyWindow {
-                hide()
-            } else {
-                panel.makeKeyAndOrderFront(nil)
-                focusComposer()
+            if !coordinator.hasActiveContent && !coordinator.isStreaming {
+                if panel.isKeyWindow {
+                    hide()
+                } else {
+                    panel.makeKeyAndOrderFront(nil)
+                    focusComposer()
+                }
+                return
             }
-        } else {
-            show(near: NSEvent.mouseLocation, focusComposer: true)
+            coordinator.startNewConversation()
+            panel.makeKeyAndOrderFront(nil)
+            focusComposer()
+            resizePanelToFit(height: lastDesiredHeight, animated: true)
+            return
         }
+
+        coordinator.startNewConversation()
+        show(near: NSEvent.mouseLocation, focusComposer: true)
+    }
+
+    func toggleFromHotkey() {
+        startNewConversationFromHotkey()
     }
 
     func show(near anchorPoint: CGPoint? = nil, focusComposer shouldFocus: Bool = true) {

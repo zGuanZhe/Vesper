@@ -44,10 +44,6 @@ final class CardWorkspaceManager {
             guard let self else { return false }
             return self.hasAnyVisibleCard && self.settingsStore.settings.autoCaptureSelectionWhileOpen
         }
-        selectionService.isOwnWindowKey = { [weak self] in
-            guard let self else { return false }
-            return self.allControllers.contains { $0.isKeyWindow }
-        }
 
         GlassTuningConfig.shared.onChange = { [weak self] in
             guard let self else { return }
@@ -66,7 +62,7 @@ final class CardWorkspaceManager {
     }
 
     func togglePrimaryFromHotkey() {
-        primaryController.toggleFromHotkey()
+        primaryController.startNewConversationFromHotkey()
         if primaryController.isVisible {
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {

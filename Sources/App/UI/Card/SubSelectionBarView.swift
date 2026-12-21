@@ -47,60 +47,70 @@ struct SubSelectionBarView: View {
         }
 
         let translateBtn = Button(action: onTranslate) {
-            Label("翻译", systemImage: "character.bubble")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(tuning.prominentSolidFill ? .white : .primary)
-                .labelStyle(.titleAndIcon)
-                .padding(.horizontal, 9)
-                .frame(height: 26)
+            HStack(spacing: 3.5) {
+                Image(systemName: "character.bubble")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tuning.prominentSolidFill ? .white : GlassTokens.primaryBlue)
+                Text("翻译")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(tuning.prominentSolidFill ? .white : .primary)
+            }
+            .padding(.horizontal, 8.5)
+            .frame(height: 25)
         }
         .buttonStyle(.plain)
         .background(
-            tuning.prominentSolidFill
-                ? Color.accentColor.opacity(colorScheme == .dark ? 0.44 : 0.78)
-                : (colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.10)),
+            GlassTokens.primaryBlue.opacity(
+                tuning.prominentSolidFill
+                    ? (colorScheme == .dark ? 0.48 : 0.80)
+                    : (colorScheme == .dark ? 0.20 : 0.13)
+            ),
             in: Capsule()
         )
         .overlay {
             if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
-                Capsule().strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha), lineWidth: 0.6)
+                Capsule().strokeBorder(GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.42 : 0.30), lineWidth: 0.6)
             }
         }
 
         let explainBtn = Button(action: onExplain) {
-            Label("解释", systemImage: "sparkles")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.primary)
-                .labelStyle(.titleAndIcon)
-                .padding(.horizontal, 9)
-                .frame(height: 26)
+            HStack(spacing: 3.5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(GlassTokens.branchViolet)
+                Text("解释")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 8.5)
+            .frame(height: 25)
         }
         .buttonStyle(.plain)
         .background(
-            colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
+            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.18 : 0.11),
             in: Capsule()
         )
         .overlay {
             if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
-                Capsule().strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.75), lineWidth: 0.6)
+                Capsule().strokeBorder(GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.38 : 0.28), lineWidth: 0.6)
             }
         }
 
         let branchBtn = Button(action: onBranchExplain) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 26, height: 26)
+                .foregroundStyle(GlassTokens.branchViolet)
+                .frame(width: 25, height: 25)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .background(
-            colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07),
+            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.24 : 0.15),
             in: Circle()
         )
         .overlay {
             if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
-                Circle().strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.8), lineWidth: 0.6)
+                Circle().strokeBorder(GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.48 : 0.34), lineWidth: 0.6)
             }
         }
         .help("在旁边新开分支窗口解释此概念")

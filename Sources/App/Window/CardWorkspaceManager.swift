@@ -2,7 +2,8 @@ import AppKit
 import Foundation
 import GlintCore
 
-/// Coordinates the primary Glint card window plus any number of simultaneous side-by-side branch windows.
+/// Coordinates the primary Glint card window plus any number of simultaneous side-by-side branch windows
+/// with smooth non-overlapping horizontal reflow and squeezing.
 @MainActor
 final class CardWorkspaceManager {
     let settingsStore: SettingsStore
@@ -10,6 +11,7 @@ final class CardWorkspaceManager {
     let primaryController: CardPanelController
 
     private var branchControllers: [UUID: CardPanelController] = [:]
+    private var orderedWindowIDs: [UUID] = []
     private weak var lastActiveController: CardPanelController?
     private let selectionService = SelectionCaptureService()
 
@@ -33,6 +35,7 @@ final class CardWorkspaceManager {
             sessionStore: sessionStore
         )
         self.primaryController = CardPanelController(coordinator: primaryCoordinator, isBranch: false)
+        self.orderedWindowIDs = [primaryCoordinator.windowID]
         self.lastActiveController = primaryController
 
         wireController(primaryController)
@@ -64,13 +67,22 @@ final class CardWorkspaceManager {
 
     func togglePrimaryFromHotkey() {
         primaryController.toggleFromHotkey()
+        if primaryController.isVisible {
+            ensureInRibbon(primaryController.coordinator.windowID)
+            if visibleOrderedControllers.count <= 1 {
+                primaryController.setSqueezedWidth(nil)
+            }
+        }
         syncSelectionMonitor()
     }
 
     func triggerOCRCapture() {
-        let target = primaryController
-        target.triggerOCRCapture { [weak self] in
-            self?.syncSelectionMonitor()
+        primaryController.triggerOCRCapture { [weak self] in
+            guard let self else { return }
+            if self.primaryController.isVisible {
+                self.ensureInRibbon(self.primaryController.coordinator.windowID)
+            }
+            self.syncSelectionMonitor()
         }
     }
 
@@ -85,12 +97,13 @@ final class CardWorkspaceManager {
         primaryController.coordinator.applyMockState(state)
         if !primaryController.isVisible {
             primaryController.show(focusComposer: false)
+            ensureInRibbon(primaryController.coordinator.windowID)
         }
         syncSelectionMonitor()
     }
     #endif
 
-    // MARK: - Recursive Multi-Window Branching
+    // MARK: - Recursive Multi-Window Branching & Fluid Ribbon Reflow
 
     private func spawnBranch(from parent: CardPanelController, request: BranchLaunchRequest) {
         let branchCoordinator = CardSessionCoordinator(
@@ -101,69 +114,121 @@ final class CardWorkspaceManager {
         branchController.onOpenSettings = onOpenSettings
         wireController(branchController)
 
-        let id = branchCoordinator.windowID
-        branchControllers[id] = branchController
+        let branchID = branchCoordinator.windowID
+        let parentID = parent.coordinator.windowID
+        branchControllers[branchID] = branchController
+
+        ensureInRibbon(parentID)
+        if let parentIndex = orderedWindowIDs.firstIndex(of: parentID) {
+            orderedWindowIDs.insert(branchID, at: parentIndex + 1)
+        } else {
+            orderedWindowIDs.append(branchID)
+        }
 
         branchCoordinator.bootstrapAsBranch(from: request)
 
-        let parentFrame = parent.currentFrame ?? NSRect(x: 200, y: 200, width: GlassTokens.expandedWidth, height: 320)
-        let initialSize = CGSize(width: GlassTokens.expandedWidth, height: 220)
-        let origin = computeBranchOrigin(beside: parentFrame, size: initialSize)
-        branchController.showAtOrigin(origin, initialSize: initialSize, focusComposer: true)
+        let parentFrame = parent.currentFrame ?? NSRect(x: 200, y: 260, width: GlassTokens.expandedWidth, height: 280)
+        let initialBranchHeight: CGFloat = 152
+        reflowRibbon(anchorController: parent, newlySpawned: (branchController, initialBranchHeight), parentStartFrame: parentFrame)
+
         lastActiveController = branchController
         syncSelectionMonitor()
     }
 
-    private func computeBranchOrigin(beside parentFrame: NSRect, size: CGSize) -> CGPoint {
-        let center = CGPoint(x: parentFrame.midX, y: parentFrame.midY)
+    private func reflowRibbon(
+        anchorController: CardPanelController,
+        newlySpawned: (controller: CardPanelController, initialHeight: CGFloat)? = nil,
+        parentStartFrame: NSRect? = nil
+    ) {
+        let activeControllers = visibleOrderedControllers(including: newlySpawned?.controller)
+        guard !activeControllers.isEmpty else { return }
+
+        // If only a single card remains, gently release any prior squeeze width override.
+        if activeControllers.count == 1, let sole = activeControllers.first, newlySpawned == nil {
+            sole.setSqueezedWidth(nil)
+            if let frame = sole.currentFrame, abs(frame.width - sole.idealWidth) > 1.0 {
+                let relaxed = NSRect(x: frame.origin.x, y: frame.origin.y, width: sole.idealWidth, height: frame.height)
+                sole.animateToFrame(relaxed, duration: GlassTokens.reflowDuration)
+            }
+            return
+        }
+
+        let anchorFrame = parentStartFrame
+            ?? anchorController.currentFrame
+            ?? NSRect(x: 200, y: 260, width: anchorController.idealWidth, height: 260)
+        let center = CGPoint(x: anchorFrame.midX, y: anchorFrame.midY)
         let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let margin = GlassTokens.screenMargin
-        let gap: CGFloat = 14
 
-        let existingFrames = allControllers.compactMap { $0.isVisible ? $0.currentFrame : nil }
-
-        // Candidate 1: cleanly to the right of parent, top-aligned.
-        let rightCandidate = CGPoint(x: parentFrame.maxX + gap, y: parentFrame.maxY - size.height)
-        if fits(origin: rightCandidate, size: size, in: visible, margin: margin),
-           !heavilyOverlaps(origin: rightCandidate, size: size, existing: existingFrames) {
-            return rightCandidate
-        }
-
-        // Candidate 2: cleanly to the left of parent, top-aligned.
-        let leftCandidate = CGPoint(x: parentFrame.minX - size.width - gap, y: parentFrame.maxY - size.height)
-        if fits(origin: leftCandidate, size: size, in: visible, margin: margin),
-           !heavilyOverlaps(origin: leftCandidate, size: size, existing: existingFrames) {
-            return leftCandidate
-        }
-
-        // Candidate 3: right side even if slightly overlapping an older sibling, before falling back to cascade.
-        if fits(origin: rightCandidate, size: size, in: visible, margin: margin) {
-            return CGPoint(
-                x: min(rightCandidate.x, visible.maxX - size.width - margin),
-                y: max(visible.minY + margin, rightCandidate.y - 26)
+        let specs: [RibbonItemSpec] = activeControllers.map { controller in
+            let height: CGFloat
+            if let newlySpawned, newlySpawned.controller === controller {
+                height = newlySpawned.initialHeight
+            } else {
+                height = controller.currentHeight
+            }
+            return RibbonItemSpec(
+                id: controller.coordinator.windowID,
+                idealWidth: Double(controller.idealWidth),
+                minWidth: Double(GlassTokens.minSqueezedWidth),
+                height: Double(height)
             )
         }
 
-        // Candidate 4: diagonal cascade from parent top-left, clamped to visible screen.
-        let cascadeX = min(max(parentFrame.origin.x + 32, visible.minX + margin), visible.maxX - size.width - margin)
-        let cascadeY = min(max(parentFrame.maxY - size.height - 32, visible.minY + margin), visible.maxY - size.height - margin)
-        return CGPoint(x: cascadeX, y: cascadeY)
+        let anchorIndex = activeControllers.firstIndex(where: { $0 === anchorController }) ?? 0
+        let slots = RibbonLayoutSolver.solve(
+            items: specs,
+            anchorIndex: anchorIndex,
+            anchorMinX: Double(anchorFrame.origin.x),
+            anchorTopY: Double(anchorFrame.maxY),
+            visibleMinX: Double(visible.minX),
+            visibleMaxX: Double(visible.maxX),
+            visibleMinY: Double(visible.minY),
+            visibleMaxY: Double(visible.maxY),
+            margin: Double(GlassTokens.screenMargin),
+            gap: Double(GlassTokens.windowGap)
+        )
+
+        let slotByID = Dictionary(uniqueKeysWithValues: slots.map { ($0.id, $0) })
+
+        for controller in activeControllers {
+            guard let slot = slotByID[controller.coordinator.windowID] else { continue }
+            let targetFrame = NSRect(x: slot.x, y: slot.y, width: slot.width, height: slot.height)
+
+            if let newlySpawned, newlySpawned.controller === controller {
+                // Emerge smoothly from the parent card's side edge into its target slot.
+                let slideStart = CGPoint(x: targetFrame.origin.x - 18, y: targetFrame.origin.y)
+                controller.showSlidingFrom(startOrigin: slideStart, targetFrame: targetFrame, focusComposer: true)
+            } else {
+                controller.animateToFrame(targetFrame, duration: GlassTokens.reflowDuration)
+            }
+        }
     }
 
-    private func fits(origin: CGPoint, size: CGSize, in visible: NSRect, margin: CGFloat) -> Bool {
-        origin.x >= visible.minX + margin
-            && origin.x + size.width <= visible.maxX - margin
-            && origin.y >= visible.minY + margin
-            && origin.y + size.height <= visible.maxY - margin
+    private var visibleOrderedControllers: [CardPanelController] {
+        visibleOrderedControllers(including: nil)
     }
 
-    private func heavilyOverlaps(origin: CGPoint, size: CGSize, existing: [NSRect]) -> Bool {
-        let rect = NSRect(origin: origin, size: size)
-        return existing.contains { frame in
-            let inter = frame.intersection(rect)
-            guard !inter.isNull else { return false }
-            return (inter.width * inter.height) > (rect.width * rect.height * 0.25)
+    private func visibleOrderedControllers(including extra: CardPanelController?) -> [CardPanelController] {
+        var result: [CardPanelController] = []
+        for id in orderedWindowIDs {
+            if let controller = controller(for: id), controller.isVisible || controller === extra {
+                result.append(controller)
+            }
+        }
+        return result
+    }
+
+    private func controller(for id: UUID) -> CardPanelController? {
+        if primaryController.coordinator.windowID == id {
+            return primaryController
+        }
+        return branchControllers[id]
+    }
+
+    private func ensureInRibbon(_ id: UUID) {
+        if !orderedWindowIDs.contains(id) {
+            orderedWindowIDs.append(id)
         }
     }
 
@@ -173,13 +238,24 @@ final class CardWorkspaceManager {
         controller.onDidBecomeKey = { [weak self, weak controller] in
             self?.lastActiveController = controller
         }
+        controller.onWidthModeChanged = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            if self.visibleOrderedControllers.count > 1 {
+                self.reflowRibbon(anchorController: controller)
+            }
+        }
         controller.onDidHide = { [weak self, weak controller] in
             guard let self, let controller else { return }
+            let closedID = controller.coordinator.windowID
             if controller.isBranch {
-                self.branchControllers.removeValue(forKey: controller.coordinator.windowID)
+                self.branchControllers.removeValue(forKey: closedID)
+                self.orderedWindowIDs.removeAll { $0 == closedID }
                 if self.lastActiveController === controller {
                     self.lastActiveController = self.primaryController
                 }
+            }
+            if let anchor = self.visibleOrderedControllers.first {
+                self.reflowRibbon(anchorController: anchor)
             }
             self.syncSelectionMonitor()
         }

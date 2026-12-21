@@ -10,6 +10,7 @@ final class CardPanelController {
     private let ownSelectionReader = OwnWindowSelectionReader()
     private var panel: GlassCardPanel?
     private var lastDesiredHeight: CGFloat = GlassTokens.minPanelHeight
+    private var squeezedWidthOverride: CGFloat?
     private var selectionProbeTask: Task<Void, Never>?
     private nonisolated(unsafe) var reduceTransparencyObserver: NSObjectProtocol?
     private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
@@ -17,6 +18,7 @@ final class CardPanelController {
     var onOpenSettings: (() -> Void)?
     var onDidBecomeKey: (() -> Void)?
     var onDidHide: (() -> Void)?
+    var onWidthModeChanged: (() -> Void)?
 
     init(coordinator: CardSessionCoordinator, isBranch: Bool = false) {
         self.coordinator = coordinator
@@ -65,6 +67,69 @@ final class CardPanelController {
 
     var currentFrame: NSRect? {
         panel?.frame
+    }
+
+    var currentHeight: CGFloat {
+        panel?.frame.height ?? lastDesiredHeight
+    }
+
+    var idealWidth: CGFloat {
+        if isBranch {
+            return GlassTokens.branchWidth
+        }
+        switch coordinator.phase {
+        case .streaming, .conversing:
+            return GlassTokens.expandedWidth
+        default:
+            return GlassTokens.compactWidth
+        }
+    }
+
+    func setSqueezedWidth(_ width: CGFloat?) {
+        squeezedWidthOverride = width
+    }
+
+    func animateToFrame(_ targetFrame: NSRect, duration: TimeInterval = GlassTokens.reflowDuration) {
+        guard let panel, panel.isVisible else { return }
+        squeezedWidthOverride = abs(targetFrame.width - idealWidth) > 1.0 ? targetFrame.width : nil
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion || duration <= 0 {
+            panel.setFrame(targetFrame, display: true)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+    }
+
+    func showSlidingFrom(startOrigin: CGPoint, targetFrame: NSRect, focusComposer shouldFocus: Bool = true) {
+        let panel = ensurePanel()
+        panel.updateAppearance(coordinator.settingsStore.settings.appearance)
+        syncAccessibilitySurface()
+        lastDesiredHeight = targetFrame.height
+        squeezedWidthOverride = abs(targetFrame.width - idealWidth) > 1.0 ? targetFrame.width : nil
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let startFrame = NSRect(
+            origin: reduceMotion ? targetFrame.origin : startOrigin,
+            size: targetFrame.size
+        )
+        panel.setFrame(startFrame, display: false)
+        panel.alphaValue = 0
+        panel.makeKeyAndOrderFront(nil)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = reduceMotion ? 0.08 : GlassTokens.reflowDuration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+
+        if shouldFocus {
+            focusComposer()
+        }
     }
 
     func applyGlassTuning() {
@@ -243,12 +308,10 @@ final class CardPanelController {
     }
 
     private var preferredWidth: CGFloat {
-        switch coordinator.phase {
-        case .streaming, .conversing:
-            return GlassTokens.expandedWidth
-        default:
-            return isBranch ? GlassTokens.expandedWidth : GlassTokens.compactWidth
+        if let squeezedWidthOverride {
+            return squeezedWidthOverride
         }
+        return idealWidth
     }
 
     private func ensurePanel() -> GlassCardPanel {
@@ -262,6 +325,7 @@ final class CardPanelController {
             onLayoutModeChange: { [weak self] in
                 guard let self else { return }
                 self.resizePanelToFit(height: self.lastDesiredHeight, animated: true)
+                self.onWidthModeChanged?()
             },
             onOpenSettings: { [weak self] in
                 self?.onOpenSettings?()

@@ -147,4 +147,56 @@ struct GlintCoreTests {
         let b2 = BranchMetadata(parentSessionID: UUID(), depth: 2, inheritedMessages: history)
         #expect(b2.badgeTitle == "分支 2")
     }
+
+    @Test("RibbonLayoutSolver shifts group leftward with zero overlap when parent sits near right edge")
+    func ribbonShiftsLeftWithoutOverlap() {
+        let p = RibbonItemSpec(id: UUID(), idealWidth: 392, minWidth: 296, height: 260)
+        let b1 = RibbonItemSpec(id: UUID(), idealWidth: 356, minWidth: 296, height: 180)
+        let slots = RibbonLayoutSolver.solve(
+            items: [p, b1],
+            anchorIndex: 0,
+            anchorMinX: 1020,
+            anchorTopY: 820,
+            visibleMinX: 0,
+            visibleMaxX: 1440,
+            visibleMinY: 0,
+            visibleMaxY: 900,
+            margin: 16,
+            gap: 12
+        )
+        #expect(slots.count == 2)
+        #expect(slots[1].maxX <= 1424)
+        #expect(slots[0].maxX + 12 <= slots[1].x + 0.01)
+        #expect(slots[0].width == 392)
+        #expect(slots[1].width == 356)
+    }
+
+    @Test("RibbonLayoutSolver smoothly squeezes widths proportionally for 4 simultaneous windows with zero overlap")
+    func ribbonSqueezesFourWindowsWithoutOverlap() {
+        let items = [
+            RibbonItemSpec(id: UUID(), idealWidth: 392, minWidth: 296, height: 280),
+            RibbonItemSpec(id: UUID(), idealWidth: 356, minWidth: 296, height: 220),
+            RibbonItemSpec(id: UUID(), idealWidth: 356, minWidth: 296, height: 220),
+            RibbonItemSpec(id: UUID(), idealWidth: 356, minWidth: 296, height: 220)
+        ]
+        let slots = RibbonLayoutSolver.solve(
+            items: items,
+            anchorIndex: 2,
+            anchorMinX: 700,
+            anchorTopY: 820,
+            visibleMinX: 0,
+            visibleMaxX: 1440,
+            visibleMinY: 0,
+            visibleMaxY: 900,
+            margin: 16,
+            gap: 12
+        )
+        #expect(slots.count == 4)
+        #expect(slots[0].x >= 16)
+        #expect(slots[3].maxX <= 1424)
+        for i in 0..<3 {
+            #expect(slots[i].maxX + 7.9 <= slots[i + 1].x)
+            #expect(slots[i].width >= 296)
+        }
+    }
 }

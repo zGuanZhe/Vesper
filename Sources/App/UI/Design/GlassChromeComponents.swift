@@ -46,6 +46,22 @@ struct LiquidGlassRim<S: InsettableShape>: View {
     }
 }
 
+enum ActionSemanticTone {
+    case primaryBlue
+    case explainViolet
+    case copyMint
+    case neutral
+
+    var accentColor: Color {
+        switch self {
+        case .primaryBlue: return GlassTokens.primaryBlue
+        case .explainViolet: return GlassTokens.branchViolet
+        case .copyMint: return GlassTokens.copyMint
+        case .neutral: return .primary
+        }
+    }
+}
+
 struct GlassHeaderIconButton: View {
     let systemImage: String
     let helpText: String
@@ -60,9 +76,9 @@ struct GlassHeaderIconButton: View {
     var body: some View {
         let base = Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 24, height: 24)
+                .frame(width: 23, height: 23)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -88,19 +104,20 @@ struct GlassHeaderIconButton: View {
         }
     }
 
+    private var activeTint: Color {
+        tintColor ?? GlassTokens.pinAmber
+    }
+
     private var glassStyle: Glass {
         if isActive {
-            return .clear.tint((tintColor ?? Color.accentColor).opacity(0.45)).interactive()
+            return .clear.tint(activeTint.opacity(0.45)).interactive()
         }
         return .clear.interactive()
     }
 
     private var backgroundFill: Color {
         if isActive {
-            if tuning.prominentSolidFill {
-                return (tintColor ?? Color.accentColor).opacity(colorScheme == .dark ? 0.50 : 0.72)
-            }
-            return Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16)
+            return activeTint.opacity(colorScheme == .dark ? 0.28 : 0.22)
         }
         if colorScheme == .dark {
             return Color.white.opacity(isHovering ? 0.15 : 0.07)
@@ -109,22 +126,25 @@ struct GlassHeaderIconButton: View {
     }
 
     private var borderColor: Color {
+        if isActive {
+            return activeTint.opacity(colorScheme == .dark ? 0.55 : 0.45)
+        }
         let alpha = tuning.controlBorderAlpha
         return colorScheme == .dark ? Color.white.opacity(alpha) : Color.black.opacity(alpha * 0.7)
     }
 
     private var foreground: Color {
         if isActive {
-            return colorScheme == .dark ? .white : (tuning.prominentSolidFill ? .white : .primary)
+            return activeTint
         }
-        return isHovering ? .primary : .primary.opacity(0.84)
+        return isHovering ? .primary : .primary.opacity(0.82)
     }
 }
 
 struct GlassActionCapsuleButton: View {
     let title: String
     let systemImage: String
-    var isProminent: Bool = false
+    var tone: ActionSemanticTone = .neutral
     var isSuccess: Bool = false
     let action: () -> Void
 
@@ -137,14 +157,15 @@ struct GlassActionCapsuleButton: View {
             HStack(spacing: 4.5) {
                 Image(systemName: isSuccess ? "checkmark" : systemImage)
                     .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(iconStyle)
                     .contentTransition(.symbolEffect(.replace))
                 Text(isSuccess ? "已复制" : title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(textStyle)
                     .lineLimit(1)
             }
-            .foregroundStyle(foregroundStyle)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
+            .padding(.horizontal, 10.5)
+            .frame(height: 26)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
@@ -172,39 +193,65 @@ struct GlassActionCapsuleButton: View {
 
     private var glassStyle: Glass {
         if isSuccess {
-            return .clear.tint(Color.green.opacity(0.55)).interactive()
+            return .clear.tint(Color.green.opacity(0.50)).interactive()
         }
-        if isProminent && tuning.prominentSolidFill {
-            return .clear.tint(Color.accentColor.opacity(0.52)).interactive()
+        switch tone {
+        case .primaryBlue, .explainViolet:
+            return .clear.tint(tone.accentColor.opacity(tuning.prominentSolidFill ? 0.50 : 0.24)).interactive()
+        case .copyMint, .neutral:
+            return .clear.interactive()
         }
-        return .clear.interactive()
     }
 
     private var backgroundFill: Color {
         if isSuccess {
-            return Color.green.opacity(colorScheme == .dark ? 0.38 : 0.75)
+            return Color.green.opacity(colorScheme == .dark ? 0.34 : 0.72)
         }
-        if isProminent {
+        switch tone {
+        case .primaryBlue:
             if tuning.prominentSolidFill {
-                return Color.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.50 : 0.40) : (isHovering ? 0.85 : 0.76))
+                return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.52 : 0.42) : (isHovering ? 0.86 : 0.76))
             }
+            return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.28 : 0.20) : (isHovering ? 0.20 : 0.13))
+        case .explainViolet:
+            return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.26 : 0.18) : (isHovering ? 0.18 : 0.11))
+        case .copyMint:
+            return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.20 : 0.11) : (isHovering ? 0.15 : 0.08))
+        case .neutral:
             return colorScheme == .dark
-                ? Color.white.opacity(isHovering ? 0.24 : 0.17)
-                : Color.black.opacity(isHovering ? 0.14 : 0.10)
+                ? Color.white.opacity(isHovering ? 0.14 : 0.075)
+                : Color.black.opacity(isHovering ? 0.09 : 0.05)
         }
-        if colorScheme == .dark {
-            return Color.white.opacity(isHovering ? 0.14 : 0.075)
-        }
-        return Color.black.opacity(isHovering ? 0.09 : 0.05)
     }
 
     private var borderColor: Color {
-        let base = tuning.controlBorderAlpha + (isProminent ? 0.06 : 0.0)
-        return colorScheme == .dark ? Color.white.opacity(base) : Color.black.opacity(base * 0.7)
+        if isSuccess {
+            return Color.green.opacity(0.55)
+        }
+        switch tone {
+        case .primaryBlue, .explainViolet:
+            return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.55 : 0.38) : 0.32)
+        case .copyMint:
+            return tone.accentColor.opacity(colorScheme == .dark ? (isHovering ? 0.42 : 0.26) : 0.24)
+        case .neutral:
+            let alpha = tuning.controlBorderAlpha
+            return colorScheme == .dark ? Color.white.opacity(alpha) : Color.black.opacity(alpha * 0.7)
+        }
     }
 
-    private var foregroundStyle: Color {
-        if isSuccess || (isProminent && tuning.prominentSolidFill) {
+    private var iconStyle: Color {
+        if isSuccess { return .white }
+        if tone == .primaryBlue && tuning.prominentSolidFill { return .white }
+        switch tone {
+        case .primaryBlue, .explainViolet, .copyMint:
+            return tone.accentColor
+        case .neutral:
+            return .primary
+        }
+    }
+
+    private var textStyle: Color {
+        if isSuccess || (tone == .primaryBlue && tuning.prominentSolidFill) {
             return .white
         }
         return .primary

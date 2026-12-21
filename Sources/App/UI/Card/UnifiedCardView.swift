@@ -17,7 +17,7 @@ struct UnifiedCardView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let branch = coordinator.branchMetadata, branch.inheritedTurnCount > 0 {
                     inheritedHistoryPill(branch)
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -123,6 +123,8 @@ struct UnifiedCardView: View {
             .animation(GlassTokens.chipSpring, value: coordinator.subSelection?.id)
             .animation(GlassTokens.morphSpring, value: coordinator.isContextExpanded)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .top)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: CGFloat(tuning.cornerRadius), style: .continuous)
@@ -161,40 +163,44 @@ struct UnifiedCardView: View {
                     if let branch = coordinator.branchMetadata {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(GlassTokens.branchViolet)
                             Text(branch.badgeTitle)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.primary)
                         }
-                        .foregroundStyle(.primary)
                         .padding(.horizontal, 7.5)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 2.5)
                         .background(
-                            colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+                            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.22 : 0.14),
                             in: Capsule()
                         )
+                        .overlay {
+                            Capsule().strokeBorder(GlassTokens.branchViolet.opacity(0.38), lineWidth: 0.55)
+                        }
 
                         if let label = branch.anchorLabel, !label.isEmpty {
                             Text(label.replacingOccurrences(of: "\n", with: " "))
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         } else {
                             Text(coordinator.activeModelDisplay)
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
                     } else {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(tuning.prominentSolidFill ? Color.accentColor : .primary.opacity(0.9))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(GlassTokens.primaryBlue)
                         Text("Glint")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                         Text(coordinator.activeModelDisplay)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -301,13 +307,13 @@ struct UnifiedCardView: View {
     }
 
     private var actionPillBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
+        GlassEffectContainer(spacing: 7) {
+            HStack(spacing: 7) {
                 ForEach(coordinator.availableActions, id: \.id) { action in
                     GlassActionCapsuleButton(
                         title: action.title,
                         systemImage: action.systemImage,
-                        isProminent: action.id == BuiltinActions.translate.id,
+                        tone: tone(for: action.id),
                         isSuccess: coordinator.copiedFeedbackID == action.id
                     ) {
                         withAnimation(GlassTokens.morphSpring) {
@@ -317,6 +323,15 @@ struct UnifiedCardView: View {
                 }
                 Spacer(minLength: 0)
             }
+        }
+    }
+
+    private func tone(for actionID: String) -> ActionSemanticTone {
+        switch actionID {
+        case BuiltinActions.translate.id: return .primaryBlue
+        case BuiltinActions.explain.id: return .explainViolet
+        case BuiltinActions.copy.id: return .copyMint
+        default: return .neutral
         }
     }
 
@@ -438,8 +453,8 @@ struct UnifiedCardView: View {
                 if coordinator.showBranchButton {
                     let canBranch = coordinator.canTriggerBranch
                     let branchFill: Color = canBranch
-                        ? (colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.10))
-                        : (colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                        ? GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.34 : 0.22)
+                        : GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.10 : 0.06)
 
                     let branchBtn = Button {
                         withAnimation(GlassTokens.morphSpring) {
@@ -448,8 +463,8 @@ struct UnifiedCardView: View {
                     } label: {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(canBranch ? Color.primary : Color.primary.opacity(0.35))
-                            .frame(width: 30, height: 30)
+                            .foregroundStyle(canBranch ? (colorScheme == .dark ? Color.white : GlassTokens.branchViolet) : GlassTokens.branchViolet.opacity(0.42))
+                            .frame(width: 28, height: 28)
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
@@ -463,18 +478,19 @@ struct UnifiedCardView: View {
 
                     if tuning.useInnerGlassButtons {
                         branchBtn
-                            .glassEffect(canBranch ? .clear.interactive() : .clear, in: .circle)
+                            .glassEffect(
+                                canBranch ? .clear.tint(GlassTokens.branchViolet.opacity(0.45)).interactive() : .clear,
+                                in: .circle
+                            )
                             .glassEffectID("composer.branch", in: glassNS)
                             .glassEffectTransition(.materialize)
                     } else {
                         branchBtn
                             .overlay {
-                                if tuning.controlBorderAlpha > 0.001 {
-                                    Circle().strokeBorder(
-                                        Color.primary.opacity(canBranch ? tuning.controlBorderAlpha + 0.04 : tuning.controlBorderAlpha * 0.55),
-                                        lineWidth: 0.6
-                                    )
-                                }
+                                Circle().strokeBorder(
+                                    GlassTokens.branchViolet.opacity(canBranch ? (colorScheme == .dark ? 0.62 : 0.45) : 0.22),
+                                    lineWidth: 0.65
+                                )
                             }
                             .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
@@ -487,13 +503,13 @@ struct UnifiedCardView: View {
                         }
                     } label: {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 28, height: 28)
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
-                    .background(Color.red.opacity(0.78), in: Circle())
+                    .background(Color.red.opacity(0.80), in: Circle())
                     .help("停止生成（Esc）")
 
                     if tuning.useInnerGlassButtons {
@@ -503,15 +519,13 @@ struct UnifiedCardView: View {
                     } else {
                         stopBtn
                             .overlay {
-                                Circle().strokeBorder(Color.white.opacity(tuning.controlBorderAlpha), lineWidth: 0.6)
+                                Circle().strokeBorder(Color.red.opacity(0.65), lineWidth: 0.65)
                             }
                     }
                 } else {
                     let canSend = coordinator.canSendInCurrent
-                    let activeFill: Color = tuning.prominentSolidFill
-                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.56 : 0.84)
-                        : (colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.80))
-                    let idleFill: Color = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+                    let activeFill: Color = GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.62 : 0.88)
+                    let idleFill: Color = GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.14 : 0.10)
 
                     let sendBtn = Button {
                         withAnimation(GlassTokens.morphSpring) {
@@ -519,9 +533,9 @@ struct UnifiedCardView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(canSend ? .white : .primary.opacity(0.42))
-                            .frame(width: 30, height: 30)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(canSend ? Color.white : GlassTokens.primaryBlue.opacity(0.55))
+                            .frame(width: 28, height: 28)
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
@@ -531,17 +545,18 @@ struct UnifiedCardView: View {
 
                     if tuning.useInnerGlassButtons {
                         sendBtn
-                            .glassEffect(canSend ? .clear.interactive() : .clear, in: .circle)
+                            .glassEffect(
+                                canSend ? .clear.tint(GlassTokens.primaryBlue.opacity(0.65)).interactive() : .clear,
+                                in: .circle
+                            )
                             .glassEffectID("composer.action", in: glassNS)
                     } else {
                         sendBtn
                             .overlay {
-                                if tuning.controlBorderAlpha > 0.001 {
-                                    Circle().strokeBorder(
-                                        Color.primary.opacity(canSend ? tuning.controlBorderAlpha + 0.1 : tuning.controlBorderAlpha * 0.7),
-                                        lineWidth: 0.6
-                                    )
-                                }
+                                Circle().strokeBorder(
+                                    GlassTokens.primaryBlue.opacity(canSend ? 0.72 : 0.26),
+                                    lineWidth: 0.65
+                                )
                             }
                     }
                 }

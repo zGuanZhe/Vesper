@@ -64,7 +64,7 @@ final class GlassTuningConfig {
     var tintGray: Double = 0.08
     var scrimAlpha: Double = 0.16
     var wellAlpha: Double = 0.22
-    var cornerRadius: Double = 26
+    var cornerRadius: Double = 24
     var showCustomRim: Bool = false
     var useInnerGlassButtons: Bool = false
     var prominentSolidFill: Bool = false
@@ -85,7 +85,7 @@ final class GlassTuningConfig {
         tintGray = 0.08
         scrimAlpha = 0.16
         wellAlpha = 0.22
-        cornerRadius = 26
+        cornerRadius = 24
         showCustomRim = false
         useInnerGlassButtons = false
         prominentSolidFill = false

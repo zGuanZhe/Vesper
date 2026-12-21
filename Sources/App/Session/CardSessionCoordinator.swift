@@ -1,0 +1,508 @@
+import AppKit
+import Foundation
+import Observation
+import GlintCore
+
+@Observable
+@MainActor
+final class CardSessionCoordinator {
+    let settingsStore: SettingsStore
+    let sessionStore: any SessionStoreProtocol
+    var actionRegistry: ActionRegistry
+
+    var phase: CardDisplayPhase = .hidden
+    var sessionID: UUID = UUID()
+    var context: CapturedContext?
+    var isContextExpanded: Bool = true
+    var messages: [ConversationMessage] = []
+    var subSelection: SubSelection?
+    var composerText: String = ""
+    var isPinned: Bool = false
+    var isRecognizingOCR: Bool = false
+    var errorMessage: String?
+    var copiedFeedbackID: String?
+    var recentSessions: [ConversationSession] = []
+
+    var onRequestDismiss: (() -> Void)?
+    var onRequestFocusComposer: (() -> Void)?
+    var onRequestOpenSettings: (() -> Void)?
+    var onPinChanged: ((Bool) -> Void)?
+
+    private var streamTask: Task<Void, Never>?
+    private var flushTask: Task<Void, Never>?
+    private var feedbackTask: Task<Void, Never>?
+    private var pendingContentDelta: String = ""
+    private var pendingReasoningDelta: String = ""
+    private var streamingMessageID: UUID?
+
+    init(
+        settingsStore: SettingsStore = .shared,
+        sessionStore: any SessionStoreProtocol = InMemorySessionStore(capacity: 10),
+        actionRegistry: ActionRegistry = ActionRegistry()
+    ) {
+        self.settingsStore = settingsStore
+        self.sessionStore = sessionStore
+        self.actionRegistry = actionRegistry
+        self.isPinned = settingsStore.settings.pinnedByDefault
+    }
+
+    var isStreaming: Bool {
+        phase == .streaming
+    }
+
+    var snapshot: CardContextSnapshot {
+        CardContextSnapshot(
+            context: context,
+            subSelection: subSelection,
+            latestAnswerText: messages.last(where: { $0.role == .assistant })?.displayText,
+            isStreaming: isStreaming
+        )
+    }
+
+    var availableActions: [any CardActionProtocol] {
+        actionRegistry.availableActions(for: snapshot)
+    }
+
+    var activeModelDisplay: String {
+        settingsStore.settings.effectiveModel(forVision: false)
+    }
+
+    var hasPreviousSessionToRestore: Bool {
+        !hasActiveContent && !recentSessions.isEmpty
+    }
+
+    var hasActiveContent: Bool {
+        (context?.hasText ?? false) || (context?.hasImage ?? false) || !messages.isEmpty
+    }
+
+    // MARK: - Lifecycle & Inputs
+
+    func prepareForOpen() {
+        errorMessage = nil
+        if phase == .hidden {
+            if !hasActiveContent {
+                phase = .ready
+                isContextExpanded = true
+            } else if !messages.isEmpty {
+                phase = isStreaming ? .streaming : .conversing
+            } else {
+                phase = .contextAttached
+            }
+            if !settingsStore.settings.restoreLastSessionOnReopen && !isStreaming {
+                resetSessionState()
+            }
+        }
+        refreshRecentSessions()
+    }
+
+    func markHidden() {
+        persistCurrentSession()
+        if !isStreaming {
+            phase = .hidden
+        }
+    }
+
+    func receiveExternalSelection(_ incoming: CapturedContext) {
+        let trimmed = incoming.trimmedText
+        guard !trimmed.isEmpty else { return }
+        errorMessage = nil
+
+        // Preserve active conversations by attaching external drags as quote chips above the composer.
+        if !messages.isEmpty || isStreaming {
+            subSelection = SubSelection(text: trimmed, origin: .externalApp)
+            return
+        }
+
+        context = incoming
+        isContextExpanded = true
+        subSelection = nil
+        phase = .contextAttached
+    }
+
+    func beginOCRCaptureState() {
+        cancelStreamInternal()
+        persistCurrentSession()
+        sessionID = UUID()
+        messages = []
+        subSelection = nil
+        composerText = ""
+        errorMessage = nil
+        context = nil
+        isContextExpanded = true
+        isRecognizingOCR = true
+        phase = .contextAttached
+    }
+
+    func finishOCRCapture(text: String, imageData: Data?) {
+        isRecognizingOCR = false
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "未在选区内识别到文字，可重试截图或直接输入提问。"
+            phase = .ready
+            return
+        }
+        errorMessage = nil
+        context = CapturedContext(
+            origin: .screenOCR,
+            text: trimmed,
+            imageData: imageData,
+            imageMIMEType: imageData == nil ? nil : "image/png"
+        )
+        isContextExpanded = true
+        subSelection = nil
+        phase = .contextAttached
+    }
+
+    func cancelOCRCapture() {
+        isRecognizingOCR = false
+        if !hasActiveContent {
+            phase = .ready
+        }
+    }
+
+    func receiveOwnWindowSelection(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // Avoid showing a redundant chip when the user merely clicks/selects the entire attached context.
+        if messages.isEmpty, let ctxText = context?.trimmedText, trimmed == ctxText {
+            return
+        }
+
+        let surrounding: String?
+        if let lastAnswer = messages.last(where: { $0.role == .assistant })?.displayText,
+           lastAnswer.contains(trimmed) {
+            surrounding = lastAnswer
+            subSelection = SubSelection(text: trimmed, surroundingText: surrounding, origin: .answer)
+        } else if let ctxText = context?.trimmedText, ctxText.contains(trimmed) {
+            subSelection = SubSelection(text: trimmed, surroundingText: ctxText, origin: .context)
+        } else {
+            subSelection = SubSelection(text: trimmed, origin: .answer)
+        }
+    }
+
+    func clearContext() {
+        context = nil
+        if subSelection?.origin == .context {
+            subSelection = nil
+        }
+        if messages.isEmpty {
+            phase = .ready
+        }
+    }
+
+    func clearSubSelection() {
+        subSelection = nil
+    }
+
+    func togglePin() {
+        isPinned.toggle()
+        onPinChanged?(isPinned)
+    }
+
+    // MARK: - Actions & Sending
+
+    func triggerAction(_ action: any CardActionProtocol) {
+        guard let command = action.makeCommand(for: snapshot, settings: settingsStore.settings) else {
+            return
+        }
+        switch command {
+        case .copy(let text):
+            copyToPasteboard(text, feedbackKey: action.id)
+        case .runPrompt(let displayLabel, let actionTag, let prompt, let attachedQuote, let modelOverride):
+            subSelection = nil
+            sendTurn(
+                displayText: displayLabel,
+                promptText: prompt,
+                actionTag: actionTag,
+                attachedQuote: attachedQuote,
+                modelOverride: modelOverride
+            )
+        }
+    }
+
+    func copyToPasteboard(_ text: String, feedbackKey: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+
+        copiedFeedbackID = feedbackKey
+        feedbackTask?.cancel()
+        feedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            if self?.copiedFeedbackID == feedbackKey {
+                self?.copiedFeedbackID = nil
+            }
+        }
+    }
+
+    func copyContextOrLatestAnswer() {
+        if let ctx = context?.trimmedText, !ctx.isEmpty {
+            copyToPasteboard(ctx, feedbackKey: "header.copy")
+        } else if let answer = messages.last(where: { $0.role == .assistant })?.displayText, !answer.isEmpty {
+            copyToPasteboard(answer, feedbackKey: "header.copy")
+        }
+    }
+
+    func sendComposerQuestion() {
+        let question = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        guard !isStreaming else { return }
+
+        let quote = subSelection?.text
+        let includeContext = messages.isEmpty ? context?.trimmedText : nil
+        let prompt = PromptTemplates.questionPrompt(
+            question: question,
+            context: includeContext,
+            attachedQuote: quote
+        )
+
+        composerText = ""
+        subSelection = nil
+
+        sendTurn(
+            displayText: question,
+            promptText: prompt,
+            actionTag: nil,
+            attachedQuote: quote,
+            modelOverride: nil
+        )
+    }
+
+    func retryLastTurn() {
+        guard !isStreaming else { return }
+        guard let lastUser = messages.last(where: { $0.role == .user }) else { return }
+        if let last = messages.last, last.role == .assistant {
+            messages.removeLast()
+        }
+        errorMessage = nil
+        startAssistantStream(modelOverride: nil, forMessages: messages)
+        _ = lastUser
+    }
+
+    func stopStreaming() {
+        guard isStreaming else { return }
+        flushBufferedDeltas()
+        cancelStreamInternal()
+        if let id = streamingMessageID, let idx = messages.firstIndex(where: { $0.id == id }) {
+            messages[idx].isStreaming = false
+        }
+        streamingMessageID = nil
+        phase = messages.isEmpty ? (context == nil ? .ready : .contextAttached) : .conversing
+        persistCurrentSession()
+    }
+
+    func startNewConversation() {
+        cancelStreamInternal()
+        persistCurrentSession()
+        resetSessionState()
+        onRequestFocusComposer?()
+    }
+
+    func restoreLatestSession() {
+        guard let last = recentSessions.first else { return }
+        cancelStreamInternal()
+        sessionID = last.id
+        context = last.context
+        messages = last.messages
+        isContextExpanded = last.messages.isEmpty
+        subSelection = nil
+        errorMessage = nil
+        phase = last.messages.isEmpty ? (last.context == nil ? .ready : .contextAttached) : .conversing
+        onRequestFocusComposer?()
+    }
+
+    func handleEscape() {
+        let outcome = CardEscapePolicy.resolve(
+            isStreaming: isStreaming,
+            composerText: composerText,
+            hasSubSelection: subSelection != nil
+        )
+        switch outcome {
+        case .cancelStreaming:
+            stopStreaming()
+        case .clearComposer:
+            composerText = ""
+        case .clearSubSelection:
+            subSelection = nil
+        case .dismiss:
+            persistCurrentSession()
+            onRequestDismiss?()
+        }
+    }
+
+    // MARK: - Internal Streaming Pipeline
+
+    private func sendTurn(
+        displayText: String,
+        promptText: String,
+        actionTag: String?,
+        attachedQuote: String?,
+        modelOverride: String?
+    ) {
+        cancelStreamInternal()
+        errorMessage = nil
+
+        if context != nil {
+            // Collapse context into a sleek header capsule once conversation starts.
+            isContextExpanded = false
+        }
+
+        let userMessage = ConversationMessage(
+            role: .user,
+            displayText: displayText,
+            parts: [.text(promptText)],
+            actionTag: actionTag,
+            attachedQuote: attachedQuote
+        )
+        messages.append(userMessage)
+        startAssistantStream(modelOverride: modelOverride, forMessages: messages)
+    }
+
+    private func startAssistantStream(modelOverride: String?, forMessages history: [ConversationMessage]) {
+        let assistant = ConversationMessage(role: .assistant, displayText: "", isStreaming: true)
+        messages.append(assistant)
+        let targetID = assistant.id
+        streamingMessageID = targetID
+        pendingContentDelta = ""
+        pendingReasoningDelta = ""
+        phase = .streaming
+
+        let model = modelOverride ?? settingsStore.settings.effectiveModel(forVision: false)
+        let systemPrompt = PromptTemplates.systemPrompt(override: settingsStore.settings.systemPromptOverride)
+        let request = ChatRequest(
+            model: model,
+            systemPrompt: systemPrompt,
+            messages: history
+        )
+        let provider = settingsStore.makeProvider()
+
+        streamTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                for try await event in provider.stream(request: request) {
+                    guard !Task.isCancelled else { break }
+                    switch event {
+                    case .reasoningDelta(let delta):
+                        self.pendingReasoningDelta.append(contentsOf: delta)
+                        self.scheduleFlush()
+                    case .contentDelta(let delta):
+                        self.pendingContentDelta.append(contentsOf: delta)
+                        self.scheduleFlush()
+                    case .usage(let usage):
+                        if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
+                            self.messages[idx].usage = usage
+                        }
+                    case .finished:
+                        break
+                    }
+                }
+                self.flushBufferedDeltas()
+                if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
+                    self.messages[idx].isStreaming = false
+                }
+                self.streamingMessageID = nil
+                self.phase = .conversing
+                self.persistCurrentSession()
+            } catch let aiError as AIError where aiError == .cancelled {
+                self.flushBufferedDeltas()
+                if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
+                    self.messages[idx].isStreaming = false
+                }
+                self.streamingMessageID = nil
+                self.phase = .conversing
+                self.persistCurrentSession()
+            } catch {
+                self.flushBufferedDeltas()
+                if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
+                    self.messages[idx].isStreaming = false
+                    self.messages[idx].errorMessage = error.localizedDescription
+                }
+                self.errorMessage = error.localizedDescription
+                self.streamingMessageID = nil
+                self.phase = .conversing
+            }
+        }
+    }
+
+    private func scheduleFlush() {
+        guard flushTask == nil else { return }
+        flushTask = Task { @MainActor [weak self] in
+            // Coalesce high-frequency SSE tokens (~30Hz) for butter-smooth Markdown layout.
+            try? await Task.sleep(for: .milliseconds(33))
+            guard let self else { return }
+            self.flushTask = nil
+            self.flushBufferedDeltas()
+        }
+    }
+
+    private func flushBufferedDeltas() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard let targetID = streamingMessageID,
+              let idx = messages.firstIndex(where: { $0.id == targetID }) else {
+            pendingContentDelta = ""
+            pendingReasoningDelta = ""
+            return
+        }
+        if !pendingReasoningDelta.isEmpty {
+            messages[idx].reasoning.append(contentsOf: pendingReasoningDelta)
+            pendingReasoningDelta = ""
+        }
+        if !pendingContentDelta.isEmpty {
+            messages[idx].displayText.append(contentsOf: pendingContentDelta)
+            pendingContentDelta = ""
+        }
+    }
+
+    private func cancelStreamInternal() {
+        streamTask?.cancel()
+        streamTask = nil
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
+    private func resetSessionState() {
+        sessionID = UUID()
+        context = nil
+        isContextExpanded = true
+        messages = []
+        subSelection = nil
+        composerText = ""
+        errorMessage = nil
+        isRecognizingOCR = false
+        streamingMessageID = nil
+        phase = .ready
+    }
+
+    private func persistCurrentSession() {
+        guard hasActiveContent else { return }
+        let snapshot = ConversationSession(
+            id: sessionID,
+            context: context,
+            messages: messages.map {
+                var copy = $0
+                copy.isStreaming = false
+                return copy
+            },
+            updatedAt: Date()
+        )
+        Task { [sessionStore] in
+            await sessionStore.save(snapshot)
+            let recent = await sessionStore.recent(limit: 5)
+            await MainActor.run {
+                self.recentSessions = recent
+            }
+        }
+    }
+
+    private func refreshRecentSessions() {
+        Task { [sessionStore] in
+            let recent = await sessionStore.recent(limit: 5)
+            await MainActor.run {
+                self.recentSessions = recent
+            }
+        }
+    }
+}

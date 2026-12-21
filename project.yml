@@ -1,0 +1,107 @@
+name: Glint
+options:
+  bundleIdPrefix: com.guan
+  developmentLanguage: zh-Hans
+  knownRegions: [zh-Hans, en]
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    DEAD_CODE_STRIPPING: YES
+targets:
+  GlintCore:
+    type: framework
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/Core
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.GlintCore
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: false
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SKIP_INSTALL: YES
+  Glint:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/App
+        excludes:
+          - Glint.entitlements
+          - Info.plist
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleDisplayName: Glint
+        CFBundleIconFile: AppIcon
+        CFBundleName: Glint
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSUIElement: true
+        LSMinimumSystemVersion: "26.0"
+        NSAppleEventsUsageDescription: "Glint uses Apple Events when capturing selected text from apps such as Microsoft Office."
+        NSHumanReadableCopyright: "Copyright © 2026 guan."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_NAME: Glint
+        PRODUCT_MODULE_NAME: Glint
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.Glint
+        CODE_SIGN_ENTITLEMENTS: Sources/App/Glint.entitlements
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: false
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Sources/App/Info.plist
+    dependencies:
+      - target: GlintCore
+      - package: OpenSelection
+      - package: KeyboardShortcuts
+      - package: Textual
+  GlintCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Tests/CoreTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.GlintCoreTests
+        CODE_SIGN_IDENTITY: "-"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - target: GlintCore
+packages:
+  OpenSelection:
+    url: https://github.com/ganeshmshetty/OpenSelection.git
+    exactVersion: 2.16.9
+  KeyboardShortcuts:
+    url: https://github.com/sindresorhus/KeyboardShortcuts.git
+    from: 3.1.0
+  Textual:
+    url: https://github.com/gonzalezreal/textual.git
+    from: 0.5.0
+schemes:
+  Glint:
+    build:
+      targets:
+        Glint: all
+        GlintCore: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - GlintCoreTests

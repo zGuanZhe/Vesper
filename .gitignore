@@ -1,0 +1,5 @@
+build/
+Glint.xcodeproj/
+*.xcresult
+.DS_Store
+DerivedData/

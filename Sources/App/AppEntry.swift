@@ -1,0 +1,157 @@
+import AppKit
+import SwiftUI
+import GlintCore
+
+@main
+struct GlintApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let settingsStore = SettingsStore.shared
+    private let coordinator = CardSessionCoordinator()
+    private let hotkeys = HotkeyController()
+    private var panelController: CardPanelController?
+    private var statusItem: NSStatusItem?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
+
+        let controller = CardPanelController(coordinator: coordinator)
+        controller.onOpenSettings = { [weak self] in
+            self?.openSettingsWindow()
+        }
+        self.panelController = controller
+
+        setupStatusItem()
+
+        hotkeys.onOpenGlint = { [weak self] in
+            self?.panelController?.toggleFromHotkey()
+        }
+        hotkeys.onCaptureOCR = { [weak self] in
+            self?.panelController?.triggerOCRCapture()
+        }
+        hotkeys.register()
+
+        ScreenOCRService.shared.warmUpIfStale()
+    }
+
+    private func setupMainMenu() {
+        // Accessory (LSUIElement) apps still need a mainMenu with Edit commands
+        // so Cmd+C / Cmd+V / Cmd+X / Cmd+A / Cmd+Z route into TextField, SecureField, and NSTextView.
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "退出 Glint", action: #selector(handleQuit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Glint")
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = "Glint（⌥A 浮卡 · ⌥S 截图识别）"
+        }
+
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "打开 Glint 浮卡", action: #selector(handleOpenCard), keyEquivalent: "a")
+        openItem.keyEquivalentModifierMask = [.option]
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let ocrItem = NSMenuItem(title: "截图识别文字", action: #selector(handleCaptureOCR), keyEquivalent: "s")
+        ocrItem.keyEquivalentModifierMask = [.option]
+        ocrItem.target = self
+        menu.addItem(ocrItem)
+
+        menu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出 Glint", action: #selector(handleQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        self.statusItem = item
+    }
+
+    @objc private func handleOpenCard() {
+        panelController?.toggleFromHotkey()
+    }
+
+    @objc private func handleCaptureOCR() {
+        panelController?.triggerOCRCapture()
+    }
+
+    @objc private func handleOpenSettings() {
+        openSettingsWindow()
+    }
+
+    @objc private func handleQuit() {
+        NSApp.terminate(nil)
+    }
+
+    private func openSettingsWindow() {
+        if let window = settingsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let view = SettingsView(
+            settingsStore: settingsStore,
+            onAppearanceChange: { [weak self] mode in
+                self?.panelController?.updateAppearance(mode)
+            }
+        )
+        let hosting = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "Glint 设置"
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.center()
+        window.isReleasedWhenClosed = false
+        self.settingsWindow = window
+
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+}

@@ -1,0 +1,133 @@
+import Foundation
+import Testing
+@testable import GlintCore
+
+@Suite("GlintCore Tests")
+struct GlintCoreTests {
+    @Test("ReasoningStreamFilter separates inline think blocks split across chunks")
+    func reasoningFilterSplitTags() {
+        var filter = ReasoningStreamFilter()
+        let c1 = filter.pushContent("<thi")
+        #expect(c1.reasoning.isEmpty)
+        #expect(c1.content.isEmpty)
+
+        let c2 = filter.pushContent("nk>step 1 ")
+        #expect(c2.reasoning == "step 1 ")
+        #expect(c2.content.isEmpty)
+
+        let c3 = filter.pushContent("step 2</th")
+        #expect(c3.reasoning == "step 2")
+        #expect(c3.content.isEmpty)
+
+        let c4 = filter.pushContent("ink>Hello **world**")
+        #expect(c4.reasoning.isEmpty)
+        #expect(c4.content == "Hello **world**")
+
+        let tail = filter.finish()
+        #expect(tail.reasoning.isEmpty)
+        #expect(tail.content.isEmpty)
+    }
+
+    @Test("ReasoningStreamFilter flushes dangling partial bracket at finish")
+    func reasoningFilterDanglingTag() {
+        var filter = ReasoningStreamFilter()
+        let c1 = filter.pushContent("x < y")
+        #expect(c1.content == "x < y")
+
+        let c2 = filter.pushContent(" and <t")
+        #expect(c2.content == " and ")
+
+        let tail = filter.finish()
+        #expect(tail.content == "<t")
+    }
+
+    @Test("PromptTemplates detects CJK vs English target direction")
+    func promptLanguageDirection() {
+        #expect(PromptTemplates.targetLanguage(for: "你好，这是一段测试文本", preferred: "简体中文") == "English")
+        #expect(PromptTemplates.targetLanguage(for: "熵", preferred: "简体中文") == "English")
+        #expect(PromptTemplates.targetLanguage(for: "Liquid Glass refracts light.", preferred: "简体中文") == "简体中文")
+        #expect(PromptTemplates.targetLanguage(for: "Apple 的 Liquid Glass 设计语言", preferred: "简体中文") == "English")
+        #expect(PromptTemplates.targetLanguage(for: "The term 熵 (entropy) measures disorder.", preferred: "简体中文") == "简体中文")
+    }
+
+    @Test("CardEscapePolicy peels innermost state before dismissing")
+    func escapePolicyOrder() {
+        #expect(CardEscapePolicy.resolve(isStreaming: true, composerText: "hi", hasSubSelection: true) == .cancelStreaming)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "hi", hasSubSelection: true) == .clearComposer)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "   ", hasSubSelection: true) == .clearSubSelection)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "", hasSubSelection: false) == .dismiss)
+    }
+
+    @Test("OpenAICompatibleProvider parses content, reasoning_content, and usage chunks")
+    func sseChunkParsing() throws {
+        let reasoningJSON = #"{"choices":[{"delta":{"reasoning_content":"think"}}]}"#
+        let r = OpenAICompatibleProvider.parseSSEChunk(Data(reasoningJSON.utf8))
+        #expect(r.reasoning == "think")
+        #expect(r.content == nil)
+
+        let contentJSON = #"{"choices":[{"delta":{"content":"answer"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#
+        let c = OpenAICompatibleProvider.parseSSEChunk(Data(contentJSON.utf8))
+        #expect(c.content == "answer")
+        #expect(c.usage == TokenUsage(promptTokens: 10, completionTokens: 5))
+    }
+
+    @Test("OpenAICompatibleProvider encodes multimodal image blocks when present")
+    func encodeImageParts() throws {
+        let msg = ConversationMessage(
+            role: .user,
+            displayText: "这是什么",
+            parts: [.text("这是什么"), .image(data: Data([1, 2, 3]), mimeType: "image/png")]
+        )
+        let req = ChatRequest(model: "glm-5.4", systemPrompt: "sys", messages: [msg])
+        let data = try OpenAICompatibleProvider.encodeRequestBody(req)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let messages = json?["messages"] as? [[String: Any]]
+        let userContent = messages?.last?["content"] as? [[String: Any]]
+        #expect(userContent?.count == 2)
+        #expect(userContent?.last?["type"] as? String == "image_url")
+    }
+
+    @Test("ActionRegistry prioritizes sub-selection over full context")
+    func actionPrioritizesSubSelection() {
+        let ctx = CapturedContext(origin: .screenOCR, text: "Full OCR paragraph with entropy term.")
+        let sub = SubSelection(text: "entropy", surroundingText: ctx.text, origin: .context)
+        let snapshot = CardContextSnapshot(context: ctx, subSelection: sub, latestAnswerText: nil, isStreaming: false)
+        let registry = ActionRegistry()
+        let actions = registry.availableActions(for: snapshot)
+        #expect(actions.count == 3)
+
+        let cmd = BuiltinActions.explain.makeCommand(for: snapshot, settings: AppSettings())
+        if case .runPrompt(_, let tag, let prompt, let quote, _) = cmd {
+            #expect(tag == "explain")
+            #expect(quote == "entropy")
+            #expect(prompt.contains("<quote>"))
+            #expect(prompt.contains("<surrounding>"))
+        } else {
+            Issue.record("Expected runPrompt command")
+        }
+    }
+
+    @Test("InMemorySessionStore deduplicates, orders latest-first, and enforces capacity")
+    func sessionStoreCapacity() async {
+        let store = InMemorySessionStore(capacity: 2)
+        let s1 = ConversationSession(context: CapturedContext(origin: .selection, text: "one"))
+        let s2 = ConversationSession(context: CapturedContext(origin: .selection, text: "two"))
+        let s3 = ConversationSession(context: CapturedContext(origin: .selection, text: "three"))
+        await store.save(s1)
+        await store.save(s2)
+        await store.save(s3)
+        let recent = await store.recent(limit: 5)
+        #expect(recent.count == 2)
+        #expect(recent.first?.id == s3.id)
+        #expect(recent.last?.id == s2.id)
+    }
+
+    @Test("AppSettings vision model override falls back to defaultModel")
+    func visionModelFallback() {
+        var settings = AppSettings(defaultModel: "deepseek-v4.1-flash", visionModelOverride: "")
+        #expect(settings.effectiveModel(forVision: true) == "deepseek-v4.1-flash")
+        settings.visionModelOverride = "glm-5.4"
+        #expect(settings.effectiveModel(forVision: true) == "glm-5.4")
+        #expect(settings.effectiveModel(forVision: false) == "deepseek-v4.1-flash")
+    }
+}

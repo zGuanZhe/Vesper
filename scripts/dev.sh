@@ -58,6 +58,11 @@ sleep 0.15
 rm -rf "${APP_DST}"
 ditto "${APP_SRC}" "${APP_DST}"
 
+# Prevent Spotlight/LaunchServices from surfacing the build artifact as a duplicate app.
+touch "${ROOT_DIR}/build/.metadata_never_index"
+/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister -u "${APP_SRC}" 2>/dev/null || true
+rm -rf "${APP_SRC}"
+
 if [[ "${SIGN_IDENTITY}" != "-" ]]; then
   if [[ -d "${APP_DST}/Contents/Frameworks/GlintCore.framework" ]]; then
     codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_DST}/Contents/Frameworks/GlintCore.framework"

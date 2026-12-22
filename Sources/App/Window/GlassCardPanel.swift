@@ -22,6 +22,7 @@ final class GlassCardPanel: NSPanel {
         case copyContext
         case openSettings
         case undoRestore
+        case attachFullScreen
     }
 
     init<Content: View>(contentRect: NSRect, rootView: Content) {
@@ -239,6 +240,8 @@ final class GlassCardPanel: NSPanel {
                 if self.onCommandShortcut?(.newChat) == true { return nil }
             case "p":
                 if self.onCommandShortcut?(.togglePin) == true { return nil }
+            case "i":
+                if self.onCommandShortcut?(.attachFullScreen) == true { return nil }
             case ",":
                 if self.onCommandShortcut?(.openSettings) == true { return nil }
             case "z":

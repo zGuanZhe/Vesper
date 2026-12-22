@@ -17,6 +17,9 @@ final class CardSessionCoordinator {
     var isInheritedHistoryExpanded: Bool = false
     var context: CapturedContext?
     var isContextExpanded: Bool = true
+    var pendingImage: ImageAttachment?
+    var isCapturingFullScreen: Bool = false
+    var isExtractingAttachmentOCR: Bool = false
     var messages: [ConversationMessage] = []
     var subSelection: SubSelection?
     var composerText: String = ""
@@ -31,6 +34,7 @@ final class CardSessionCoordinator {
     var onRequestOpenSettings: (() -> Void)?
     var onPinChanged: ((Bool) -> Void)?
     var onRequestBranch: ((BranchLaunchRequest) -> Void)?
+    var onRequestCaptureFullScreen: (() -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -71,6 +75,10 @@ final class CardSessionCoordinator {
         settingsStore.settings.effectiveModel(forVision: false)
     }
 
+    var activeVisionModelDisplay: String {
+        settingsStore.settings.effectiveModel(forVision: true)
+    }
+
     var hasPreviousSessionToRestore: Bool {
         !hasActiveContent && !recentSessions.isEmpty
     }
@@ -78,6 +86,7 @@ final class CardSessionCoordinator {
     var hasActiveContent: Bool {
         (context?.hasText ?? false)
             || (context?.hasImage ?? false)
+            || pendingImage != nil
             || !messages.isEmpty
             || branchMetadata != nil
     }
@@ -87,7 +96,7 @@ final class CardSessionCoordinator {
     }
 
     var canSendInCurrent: Bool {
-        !isStreaming && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isStreaming && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImage != nil)
     }
 
     /// Branching makes sense whenever the card already has context/messages (or a sub-selection),
@@ -102,7 +111,7 @@ final class CardSessionCoordinator {
 
     var canTriggerBranch: Bool {
         let hasTyped = !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return showBranchButton && (hasTyped || subSelection != nil)
+        return showBranchButton && (hasTyped || subSelection != nil || pendingImage != nil)
     }
 
     // MARK: - Lifecycle & Inputs
@@ -225,6 +234,51 @@ final class CardSessionCoordinator {
         subSelection = nil
     }
 
+    func attachFullScreenImage(_ attachment: ImageAttachment) {
+        errorMessage = nil
+        pendingImage = attachment
+        if phase == .hidden || phase == .ready {
+            phase = .contextAttached
+        }
+    }
+
+    func clearPendingImage() {
+        pendingImage = nil
+        if context == nil && messages.isEmpty {
+            phase = .ready
+        }
+    }
+
+    func extractOCRFromPendingImage() {
+        guard let image = pendingImage, !isExtractingAttachmentOCR else { return }
+        isExtractingAttachmentOCR = true
+        errorMessage = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isExtractingAttachmentOCR = false }
+            do {
+                let text = try await ScreenOCRService.recognizeText(from: image.data)
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    self.errorMessage = "未在这张截图中识别到文字。"
+                    return
+                }
+                self.context = CapturedContext(
+                    origin: .screenOCR,
+                    text: trimmed,
+                    imageData: image.data,
+                    imageMIMEType: image.mimeType
+                )
+                self.isContextExpanded = true
+                if self.messages.isEmpty {
+                    self.phase = .contextAttached
+                }
+            } catch {
+                self.errorMessage = "截图识字失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
     func togglePin() {
         isPinned.toggle()
         onPinChanged?(isPinned)
@@ -276,10 +330,12 @@ final class CardSessionCoordinator {
     }
 
     func sendComposerQuestion() {
-        let question = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let image = pendingImage
+        guard !typed.isEmpty || image != nil else { return }
         guard !isStreaming else { return }
 
+        let question = typed.isEmpty ? "请简要说明这张屏幕截图的内容。" : typed
         let quote = subSelection?.text
         let includeContext = (messages.isEmpty && (branchMetadata?.inheritedMessages.isEmpty ?? true)) ? context?.trimmedText : nil
         let prompt = PromptTemplates.questionPrompt(
@@ -290,12 +346,14 @@ final class CardSessionCoordinator {
 
         composerText = ""
         subSelection = nil
+        pendingImage = nil
 
         sendTurn(
             displayText: question,
             promptText: prompt,
             actionTag: nil,
             attachedQuote: quote,
+            attachedImage: image,
             modelOverride: nil
         )
     }
@@ -303,11 +361,12 @@ final class CardSessionCoordinator {
     func sendBranchFromComposer() {
         let question = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let quote = subSelection
-        guard !question.isEmpty || quote != nil else { return }
+        let image = pendingImage
+        guard !question.isEmpty || quote != nil || image != nil else { return }
 
         let inheritedHistory = fullHistorySnapshotForBranch()
         let nextDepth = (branchMetadata?.depth ?? 0) + 1
-        let anchor = quote?.text ?? (question.isEmpty ? nil : question)
+        let anchor = quote?.text ?? (question.isEmpty ? image?.label : question)
 
         let displayText: String
         let promptText: String
@@ -332,13 +391,19 @@ final class CardSessionCoordinator {
             )
             actionTag = "explain"
             attachedQuote = quote.text
+        } else if image != nil {
+            displayText = "分析截图"
+            promptText = "请简要说明这张屏幕截图的内容。"
+            actionTag = nil
+            attachedQuote = nil
         } else {
             return
         }
 
-        // Leave parent conversation untouched; only clear parent's transient composer & sub-selection.
+        // Leave parent conversation untouched; only clear parent's transient composer, sub-selection & pending image.
         composerText = ""
         subSelection = nil
+        pendingImage = nil
 
         let metadata = BranchMetadata(
             parentSessionID: sessionID,
@@ -352,7 +417,8 @@ final class CardSessionCoordinator {
             displayText: displayText,
             promptText: promptText,
             actionTag: actionTag,
-            attachedQuote: attachedQuote
+            attachedQuote: attachedQuote,
+            attachedImage: image
         )
         onRequestBranch?(request)
     }
@@ -427,6 +493,7 @@ final class CardSessionCoordinator {
             promptText: request.promptText,
             actionTag: request.actionTag,
             attachedQuote: request.attachedQuote,
+            attachedImage: request.attachedImage,
             modelOverride: nil
         )
     }
@@ -492,7 +559,8 @@ final class CardSessionCoordinator {
         let outcome = CardEscapePolicy.resolve(
             isStreaming: isStreaming,
             composerText: composerText,
-            hasSubSelection: subSelection != nil
+            hasSubSelection: subSelection != nil,
+            hasAttachment: pendingImage != nil
         )
         switch outcome {
         case .cancelStreaming:
@@ -501,6 +569,8 @@ final class CardSessionCoordinator {
             composerText = ""
         case .clearSubSelection:
             subSelection = nil
+        case .clearAttachment:
+            clearPendingImage()
         case .dismiss:
             persistCurrentSession()
             onRequestDismiss?()
@@ -514,6 +584,7 @@ final class CardSessionCoordinator {
         promptText: String,
         actionTag: String?,
         attachedQuote: String?,
+        attachedImage: ImageAttachment? = nil,
         modelOverride: String?
     ) {
         cancelStreamInternal()
@@ -524,10 +595,15 @@ final class CardSessionCoordinator {
             isContextExpanded = false
         }
 
+        var parts: [ContentPart] = [.text(promptText)]
+        if let attachedImage {
+            parts.append(.image(data: attachedImage.data, mimeType: attachedImage.mimeType))
+        }
+
         let userMessage = ConversationMessage(
             role: .user,
             displayText: displayText,
-            parts: [.text(promptText)],
+            parts: parts,
             actionTag: actionTag,
             attachedQuote: attachedQuote
         )
@@ -544,9 +620,15 @@ final class CardSessionCoordinator {
         pendingReasoningDelta = ""
         phase = .streaming
 
-        let model = modelOverride ?? settingsStore.settings.effectiveModel(forVision: false)
         let systemPrompt = PromptTemplates.systemPrompt(override: settingsStore.settings.systemPromptOverride)
         let fullMessages = (branchMetadata?.inheritedMessages ?? []) + history
+        let containsImage = fullMessages.contains { msg in
+            msg.parts.contains { part in
+                if case .image = part { return true }
+                return false
+            }
+        }
+        let model = modelOverride ?? settingsStore.settings.effectiveModel(forVision: containsImage)
         let request = ChatRequest(
             model: model,
             systemPrompt: systemPrompt,
@@ -652,6 +734,8 @@ final class CardSessionCoordinator {
         isInheritedHistoryExpanded = false
         context = nil
         isContextExpanded = true
+        pendingImage = nil
+        isExtractingAttachmentOCR = false
         messages = []
         subSelection = nil
         composerText = ""

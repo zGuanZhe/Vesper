@@ -19,6 +19,7 @@ final class CardPanelController {
     var onDidBecomeKey: (() -> Void)?
     var onDidHide: (() -> Void)?
     var onWidthModeChanged: (() -> Void)?
+    var onRequestCaptureFullScreen: (() -> Void)?
 
     init(coordinator: CardSessionCoordinator, isBranch: Bool = false) {
         self.coordinator = coordinator
@@ -35,6 +36,9 @@ final class CardPanelController {
         }
         coordinator.onPinChanged = { [weak self] pinned in
             self?.panel?.level = pinned ? .statusBar : .floating
+        }
+        coordinator.onRequestCaptureFullScreen = { [weak self] in
+            self?.onRequestCaptureFullScreen?()
         }
 
         reduceTransparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -71,6 +75,26 @@ final class CardPanelController {
 
     var currentHeight: CGFloat {
         panel?.frame.height ?? lastDesiredHeight
+    }
+
+    var currentScreen: NSScreen? {
+        guard let frame = panel?.frame else {
+            return NSScreen.main ?? NSScreen.screens.first
+        }
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        return screenContaining(point: center) ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    func hideTemporarilyForCapture() {
+        panel?.orderOut(nil)
+    }
+
+    func restoreAfterCapture(focus: Bool) {
+        guard let panel else { return }
+        panel.makeKeyAndOrderFront(nil)
+        if focus {
+            focusComposer()
+        }
     }
 
     var idealWidth: CGFloat {
@@ -372,6 +396,9 @@ final class CardPanelController {
                 return true
             case .copyContext:
                 self.coordinator.copyContextOrLatestAnswer()
+                return true
+            case .attachFullScreen:
+                self.onRequestCaptureFullScreen?()
                 return true
             case .openSettings:
                 self.onOpenSettings?()

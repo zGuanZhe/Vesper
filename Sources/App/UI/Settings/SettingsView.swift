@@ -20,6 +20,7 @@ struct SettingsView: View {
             Section("快捷键") {
                 KeyboardShortcuts.Recorder("发起新对话 / 划词捕获：", name: .openGlint)
                 KeyboardShortcuts.Recorder("截图文字识别（OCR）：", name: .captureOCR)
+                KeyboardShortcuts.Recorder("附加全屏截图并提问：", name: .captureFullScreen)
             }
 
             Section("AI 网关（OpenAI 兼容）") {
@@ -86,8 +87,13 @@ struct SettingsView: View {
                     }
                 }
 
-                TextField("视觉模型覆盖（预留）", text: $settingsStore.settings.visionModelOverride, prompt: Text("可选，如 glm-5.4"))
-                    .textFieldStyle(.roundedBorder)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("视觉模型覆盖（识图时自动切换）", text: $settingsStore.settings.visionModelOverride, prompt: Text("可选，如 glm-5.4 / gpt-4o"))
+                        .textFieldStyle(.roundedBorder)
+                    Text("留空则沿用默认模型；若网关中部分渠道不支持识图，建议在此指定支持视觉的模型。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
 
                 TextField("默认译入语言", text: $settingsStore.settings.preferredTranslationLanguage, prompt: Text("简体中文"))
                     .textFieldStyle(.roundedBorder)

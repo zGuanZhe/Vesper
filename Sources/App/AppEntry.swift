@@ -46,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onCaptureOCR = { [weak self] in
             self?.workspace.triggerOCRCapture()
         }
+        hotkeys.onCaptureFullScreen = { [weak self] in
+            self?.workspace.triggerFullScreenCapture()
+        }
         #if DEBUG
         hotkeys.onToggleDebugTuner = { [weak self] in
             self?.debugTuner?.toggle()
@@ -110,6 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ocrItem.target = self
         menu.addItem(ocrItem)
 
+        let fullScreenItem = NSMenuItem(title: "附加全屏截图并提问", action: #selector(handleCaptureFullScreen), keyEquivalent: "")
+        fullScreenItem.target = self
+        menu.addItem(fullScreenItem)
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
@@ -139,6 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleCaptureOCR() {
         workspace.triggerOCRCapture()
+    }
+
+    @objc private func handleCaptureFullScreen() {
+        workspace.triggerFullScreenCapture()
     }
 
     @objc private func handleOpenSettings() {

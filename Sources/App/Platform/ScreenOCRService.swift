@@ -3,7 +3,9 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 import Vision
+import GlintCore
 
 struct OCRCaptureResult: Sendable {
     let text: String
@@ -74,6 +76,119 @@ final class ScreenOCRService {
 
         guard let (image, pngData) = loaded else { return nil }
         return (image, pngData, releasePoint)
+    }
+
+    func captureFullScreen(on targetScreen: NSScreen? = nil) async throws -> ImageAttachment? {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("glint-screen-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first
+        let args = Self.fullScreenCaptureArguments(for: screen, outputPath: tempURL.path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = args
+
+        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            process.terminationHandler = { finished in
+                continuation.resume(returning: finished.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+
+        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
+            return nil
+        }
+
+        return await Task.detached(priority: .userInitiated) { () -> ImageAttachment? in
+            guard let rawData = try? Data(contentsOf: tempURL),
+                  let image = Self.decodeOwnedBitmap(from: rawData),
+                  let compressed = Self.compressForVision(image: image, maxLongEdge: 1600, quality: 0.82) else {
+                return nil
+            }
+            return ImageAttachment(
+                data: compressed.data,
+                mimeType: "image/jpeg",
+                pixelWidth: compressed.width,
+                pixelHeight: compressed.height,
+                label: "全屏截图"
+            )
+        }.value
+    }
+
+    nonisolated static func recognizeText(from imageData: Data) async throws -> String {
+        guard let image = decodeOwnedBitmap(from: imageData) else { return "" }
+        return try await recognizeText(in: image)
+    }
+
+    private static func fullScreenCaptureArguments(for screen: NSScreen?, outputPath: String) -> [String] {
+        guard let screen,
+              let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+                ?? NSScreen.screens.first?.frame.maxY else {
+            return ["-x", "-m", "-t", "jpg", outputPath]
+        }
+        let frame = screen.frame
+        let cgX = Int(frame.origin.x.rounded())
+        let cgY = Int((primaryMaxY - frame.maxY).rounded())
+        let cgW = Int(frame.width.rounded())
+        let cgH = Int(frame.height.rounded())
+        return ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "jpg", outputPath]
+    }
+
+    private nonisolated static func compressForVision(
+        image: CGImage,
+        maxLongEdge: Int,
+        quality: Double
+    ) -> (data: Data, width: Int, height: Int)? {
+        let srcW = image.width
+        let srcH = image.height
+        guard srcW > 0, srcH > 0 else { return nil }
+
+        let longEdge = max(srcW, srcH)
+        let targetW: Int
+        let targetH: Int
+        let targetImage: CGImage
+
+        if longEdge > maxLongEdge {
+            let scale = Double(maxLongEdge) / Double(longEdge)
+            targetW = max(1, Int((Double(srcW) * scale).rounded()))
+            targetH = max(1, Int((Double(srcH) * scale).rounded()))
+            guard let ctx = CGContext(
+                data: nil,
+                width: targetW,
+                height: targetH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            guard let resized = ctx.makeImage() else { return nil }
+            targetImage = resized
+        } else {
+            targetW = srcW
+            targetH = srcH
+            targetImage = image
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(dest, targetImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return (mutableData as Data, targetW, targetH)
     }
 
     nonisolated static func recognizeText(in image: CGImage) async throws -> String {

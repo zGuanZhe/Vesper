@@ -54,7 +54,7 @@ struct UnifiedCardView: View {
                     if coordinator.context != nil {
                         actionPillBar
                             .transition(.opacity.combined(with: .move(edge: .top)))
-                    } else {
+                    } else if coordinator.pendingImage == nil {
                         readyHintBar
                             .transition(.opacity)
                     }
@@ -88,6 +88,25 @@ struct UnifiedCardView: View {
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if let pendingImage = coordinator.pendingImage {
+                    ImageAttachmentBarView(
+                        attachment: pendingImage,
+                        activeVisionModel: coordinator.activeVisionModelDisplay,
+                        isExtractingOCR: coordinator.isExtractingAttachmentOCR,
+                        onExtractOCR: {
+                            withAnimation(GlassTokens.morphSpring) {
+                                coordinator.extractOCRFromPendingImage()
+                            }
+                        },
+                        onClear: {
+                            withAnimation(GlassTokens.chipSpring) {
+                                coordinator.clearPendingImage()
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
                 }
 
                 if let subSelection = coordinator.subSelection {
@@ -138,6 +157,7 @@ struct UnifiedCardView: View {
             .animation(GlassTokens.morphSpring, value: coordinator.phase)
             .animation(GlassTokens.morphSpring, value: coordinator.context?.id)
             .animation(GlassTokens.chipSpring, value: coordinator.subSelection?.id)
+            .animation(GlassTokens.chipSpring, value: coordinator.pendingImage?.id)
             .animation(GlassTokens.morphSpring, value: coordinator.isContextExpanded)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -385,7 +405,46 @@ struct UnifiedCardView: View {
     }
 
     private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 7) {
+        HStack(alignment: .bottom, spacing: 6) {
+            Button {
+                coordinator.onRequestCaptureFullScreen?()
+            } label: {
+                Group {
+                    if coordinator.isCapturingFullScreen {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(
+                                coordinator.pendingImage != nil
+                                    ? GlassTokens.copyMint
+                                    : Color.primary.opacity(0.72)
+                            )
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .disabled(coordinator.isCapturingFullScreen)
+            .background(
+                coordinator.pendingImage != nil
+                    ? GlassTokens.copyMint.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                    : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
+                in: Circle()
+            )
+            .overlay {
+                Circle().strokeBorder(
+                    coordinator.pendingImage != nil
+                        ? GlassTokens.copyMint.opacity(0.45)
+                        : Color.primary.opacity(tuning.controlBorderAlpha * 0.7),
+                    lineWidth: 0.6
+                )
+            }
+            .padding(.bottom, 2)
+            .help("附加当前整个屏幕截图（⌘I）")
+
             IMEComposerTextView(
                 text: $coordinator.composerText,
                 placeholder: composerPlaceholder,
@@ -614,6 +673,9 @@ struct UnifiedCardView: View {
     }
 
     private var composerPlaceholder: String {
+        if coordinator.pendingImage != nil {
+            return "针对屏幕截图提问，回车默认分析画面…"
+        }
         if coordinator.subSelection != nil {
             return "针对选中片段追问…"
         }

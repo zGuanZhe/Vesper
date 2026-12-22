@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import GlintCore
 import Textual
@@ -85,9 +86,28 @@ struct ConversationFeedView: View {
     }
 
     private func userBubble(_ message: ConversationMessage) -> some View {
-        HStack {
+        let attachedImages = message.parts.compactMap { part -> Data? in
+            if case .image(let data, _) = part { return data }
+            return nil
+        }
+
+        return HStack {
             Spacer(minLength: 36)
             VStack(alignment: .trailing, spacing: 4) {
+                ForEach(Array(attachedImages.enumerated()), id: \.offset) { _, imageData in
+                    if let nsImage = NSImage(data: imageData) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 168, maxHeight: 108)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                            }
+                    }
+                }
+
                 if let quote = message.attachedQuote, !quote.isEmpty {
                     HStack(spacing: 4) {
                         Image(systemName: "text.quote")

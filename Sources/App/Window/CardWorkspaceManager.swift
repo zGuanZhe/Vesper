@@ -82,6 +82,65 @@ final class CardWorkspaceManager {
         }
     }
 
+    func triggerFullScreenCapture(for targetController: CardPanelController? = nil) {
+        let target = targetController
+            ?? (lastActiveController?.isVisible == true ? lastActiveController : nil)
+            ?? primaryController
+        guard !target.coordinator.isCapturingFullScreen else { return }
+
+        let visibleBefore = allControllers.filter { $0.isVisible }
+        let captureScreen = target.isVisible
+            ? target.currentScreen
+            : NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+
+        target.coordinator.isCapturingFullScreen = true
+        for controller in visibleBefore {
+            controller.hideTemporarilyForCapture()
+        }
+
+        Task { @MainActor [weak self] in
+            defer {
+                target.coordinator.isCapturingFullScreen = false
+            }
+            // Allow WindowServer to flush the hidden cards before capturing the screen.
+            try? await Task.sleep(for: .milliseconds(110))
+
+            let attachment: ImageAttachment?
+            do {
+                attachment = try await ScreenOCRService.shared.captureFullScreen(on: captureScreen)
+            } catch {
+                attachment = nil
+                target.coordinator.errorMessage = "全屏截图失败：\(error.localizedDescription)"
+            }
+
+            if visibleBefore.isEmpty {
+                target.show(near: NSEvent.mouseLocation, focusComposer: true)
+            } else {
+                for controller in visibleBefore where controller !== target {
+                    controller.restoreAfterCapture(focus: false)
+                }
+                if visibleBefore.contains(where: { $0 === target }) {
+                    target.restoreAfterCapture(focus: true)
+                } else {
+                    target.show(near: NSEvent.mouseLocation, focusComposer: true)
+                }
+            }
+
+            if let attachment {
+                target.coordinator.attachFullScreenImage(attachment)
+            } else if target.coordinator.errorMessage == nil {
+                target.coordinator.errorMessage = "未能捕获屏幕截图，请检查录屏权限。"
+            }
+
+            if let self {
+                if target.isVisible {
+                    self.ensureInRibbon(target.coordinator.windowID)
+                }
+                self.syncSelectionMonitor()
+            }
+        }
+    }
+
     func updateAppearance(_ mode: AppearanceMode) {
         for controller in allControllers {
             controller.updateAppearance(mode)
@@ -258,6 +317,10 @@ final class CardWorkspaceManager {
         controller.coordinator.onRequestBranch = { [weak self, weak controller] request in
             guard let self, let controller else { return }
             self.spawnBranch(from: controller, request: request)
+        }
+        controller.onRequestCaptureFullScreen = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            self.triggerFullScreenCapture(for: controller)
         }
     }
 

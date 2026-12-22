@@ -102,6 +102,35 @@ public struct CapturedContext: Sendable, Identifiable, Equatable {
     }
 }
 
+public struct ImageAttachment: Sendable, Identifiable, Equatable {
+    public let id: UUID
+    public let data: Data
+    public let mimeType: String
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let label: String
+
+    public init(
+        id: UUID = UUID(),
+        data: Data,
+        mimeType: String = "image/jpeg",
+        pixelWidth: Int,
+        pixelHeight: Int,
+        label: String = "全屏截图"
+    ) {
+        self.id = id
+        self.data = data
+        self.mimeType = mimeType
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.label = label
+    }
+
+    public var resolutionText: String {
+        "\(pixelWidth)×\(pixelHeight)"
+    }
+}
+
 public struct SubSelection: Sendable, Identifiable, Equatable {
     public enum Origin: String, Sendable, Equatable {
         case answer

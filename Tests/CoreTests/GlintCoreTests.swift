@@ -52,10 +52,18 @@ struct GlintCoreTests {
 
     @Test("CardEscapePolicy peels innermost state before dismissing")
     func escapePolicyOrder() {
-        #expect(CardEscapePolicy.resolve(isStreaming: true, composerText: "hi", hasSubSelection: true) == .cancelStreaming)
-        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "hi", hasSubSelection: true) == .clearComposer)
-        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "   ", hasSubSelection: true) == .clearSubSelection)
-        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "", hasSubSelection: false) == .dismiss)
+        #expect(CardEscapePolicy.resolve(isStreaming: true, composerText: "hi", hasSubSelection: true, hasAttachment: true) == .cancelStreaming)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "hi", hasSubSelection: true, hasAttachment: true) == .clearComposer)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "   ", hasSubSelection: true, hasAttachment: true) == .clearSubSelection)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "", hasSubSelection: false, hasAttachment: true) == .clearAttachment)
+        #expect(CardEscapePolicy.resolve(isStreaming: false, composerText: "", hasSubSelection: false, hasAttachment: false) == .dismiss)
+    }
+
+    @Test("ImageAttachment formats pixel resolution metadata")
+    func imageAttachmentResolution() {
+        let attachment = ImageAttachment(data: Data([0xFF, 0xD8]), pixelWidth: 1600, pixelHeight: 1038)
+        #expect(attachment.mimeType == "image/jpeg")
+        #expect(attachment.resolutionText == "1600×1038")
     }
 
     @Test("OpenAICompatibleProvider parses content, reasoning_content, and usage chunks")

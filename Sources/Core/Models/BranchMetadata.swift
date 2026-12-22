@@ -34,6 +34,7 @@ public struct BranchLaunchRequest: Sendable {
     public let promptText: String
     public let actionTag: String?
     public let attachedQuote: String?
+    public let attachedImage: ImageAttachment?
 
     public init(
         metadata: BranchMetadata,
@@ -41,7 +42,8 @@ public struct BranchLaunchRequest: Sendable {
         displayText: String,
         promptText: String,
         actionTag: String? = nil,
-        attachedQuote: String? = nil
+        attachedQuote: String? = nil,
+        attachedImage: ImageAttachment? = nil
     ) {
         self.metadata = metadata
         self.inheritedContext = inheritedContext
@@ -49,5 +51,6 @@ public struct BranchLaunchRequest: Sendable {
         self.promptText = promptText
         self.actionTag = actionTag
         self.attachedQuote = attachedQuote
+        self.attachedImage = attachedImage
     }
 }

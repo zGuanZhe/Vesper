@@ -1,14 +1,14 @@
 import AppKit
 import Foundation
 import os
-import GlintCore
+import VesperCore
 import OpenSelection
 
 @MainActor
 final class SelectionCaptureService: ContextSourceProtocol {
     let origin: ContextOrigin = .selection
 
-    private nonisolated static let logger = Logger(subsystem: "com.guan.Glint", category: "selection")
+    private nonisolated static let logger = Logger(subsystem: "com.guan.Vesper", category: "selection")
 
     var isEnabled: () -> Bool = { true }
 

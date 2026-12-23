@@ -1,9 +1,9 @@
 import Foundation
 import Testing
-@testable import GlintCore
+@testable import VesperCore
 
-@Suite("GlintCore Tests")
-struct GlintCoreTests {
+@Suite("VesperCore Tests")
+struct VesperCoreTests {
     @Test("ReasoningStreamFilter separates inline think blocks split across chunks")
     func reasoningFilterSplitTags() {
         var filter = ReasoningStreamFilter()
@@ -250,5 +250,179 @@ struct GlintCoreTests {
         #expect(slots.count == 5)
         #expect(slots.first!.x >= 16)
         #expect(slots.last!.maxX <= 1424)
+    }
+
+    @Test("AppSettings decodes legacy JSON cleanly with companion defaults")
+    func legacySettingsDecodeDefaults() throws {
+        let legacy = #"{"baseURL":"http://127.0.0.1:3000/v1","defaultModel":"deepseek-v4.1-flash"}"#
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacy.utf8))
+        #expect(decoded.baseURL == "http://127.0.0.1:3000/v1")
+        #expect(decoded.companionEnabled == true)
+        #expect(decoded.companionAnchorMode == .aboveCompanion)
+        #expect(decoded.companionPersonaEnabled == true)
+        #expect(decoded.companionScale == 1.0)
+        #expect(decoded.companionVerticalOffset == 0.14)
+        #expect(decoded.companionHeadFollowStrength == 0.65)
+        #expect(decoded.autoAttachScreenOnSend == false)
+    }
+
+    @Test("PromptTemplates.effectiveSystemPrompt honors override, Hiyori persona, and default")
+    func effectiveSystemPromptPrecedence() {
+        let withPersona = AppSettings(systemPromptOverride: "", companionPersonaEnabled: true)
+        #expect(PromptTemplates.effectiveSystemPrompt(for: withPersona).contains("Hiyori"))
+
+        let withoutPersona = AppSettings(systemPromptOverride: "", companionPersonaEnabled: false)
+        #expect(PromptTemplates.effectiveSystemPrompt(for: withoutPersona) == PromptTemplates.defaultSystemPrompt)
+
+        let custom = AppSettings(systemPromptOverride: "Custom persona", companionPersonaEnabled: true)
+        #expect(PromptTemplates.effectiveSystemPrompt(for: custom).hasPrefix("Custom persona"))
+    }
+
+    @Test("CompanionAnchorLayout places card centered above companion head and grows upward")
+    func companionHeadAnchorAndUpwardGrowth() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let pet = CGRect(x: 1160, y: 24, width: 240, height: 300)
+        let placement = CompanionAnchorLayout.placedOriginAbove(
+            companionFrame: pet,
+            cardSize: CGSize(width: 344, height: 140),
+            visibleFrame: visible
+        )
+        #expect(placement.growsUpward == true)
+        #expect(placement.origin.y == pet.maxY + 8)
+        #expect(placement.origin.x + 344 <= visible.maxX - 14)
+
+        let initial = CGRect(origin: placement.origin, size: CGSize(width: 344, height: 140))
+        let grown = CompanionAnchorLayout.resizedFrame(
+            currentFrame: initial,
+            targetSize: CGSize(width: 392, height: 360),
+            growsUpward: true,
+            visibleFrame: visible
+        )
+        // Bottom edge stays above the companion's head so streaming never covers her face.
+        #expect(grown.minY == initial.minY)
+        #expect(grown.height == 360)
+        #expect(grown.maxX <= visible.maxX - 14)
+    }
+
+    @Test("CompanionAnchorLayout falls back beside companion when near top screen edge")
+    func companionTopEdgeFallback() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let petAtTop = CGRect(x: 1160, y: 580, width: 240, height: 300)
+        let placement = CompanionAnchorLayout.placedOriginAbove(
+            companionFrame: petAtTop,
+            cardSize: CGSize(width: 344, height: 160),
+            visibleFrame: visible
+        )
+        #expect(placement.growsUpward == false)
+        #expect(placement.origin.x + 344 <= petAtTop.minX)
+    }
+
+    @Test("CompanionAnchorLayout infers gentle Hiyori expressions from reply cues")
+    func companionExpressionInference() {
+        #expect(CompanionAnchorLayout.inferExpression(from: "做好啦，欸嘿～") == "blush")
+        #expect(CompanionAnchorLayout.inferExpression(from: "太好了，一次就跑通了呢") == "star_eye")
+        #expect(CompanionAnchorLayout.inferExpression(from: "辛苦啰，稍微歇一下吧") == "tears")
+        #expect(CompanionAnchorLayout.inferExpression(from: "普通的技术说明") == nil)
+    }
+
+    @Test("PromptTemplates strictly isolates translation prompts from companion persona")
+    func translationPromptIsolation() {
+        let settings = AppSettings(systemPromptOverride: "", companionPersonaEnabled: true)
+        let translateSys = PromptTemplates.systemPrompt(for: settings, actionTag: "translate")
+        #expect(translateSys == PromptTemplates.translationSystemPrompt)
+        #expect(!translateSys.contains("Hiyori"))
+        #expect(!translateSys.contains("欸嘿"))
+
+        let chatSys = PromptTemplates.systemPrompt(for: settings, actionTag: nil)
+        #expect(chatSys.contains("Hiyori"))
+    }
+
+    @Test("LocalFileSessionStore persists, reloads, and deletes sessions cleanly")
+    func localFileSessionStoreRoundTrip() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-sessions-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store1 = LocalFileSessionStore(fileURL: tmp, capacity: 5)
+        let s1 = ConversationSession(messages: [ConversationMessage(role: .user, displayText: "你好 Hiyori")])
+        let s2 = ConversationSession(messages: [ConversationMessage(role: .user, displayText: "帮我看看这段代码")])
+        await store1.save(s1)
+        await store1.save(s2)
+
+        let store2 = LocalFileSessionStore(fileURL: tmp, capacity: 5)
+        let reloaded = await store2.recent(limit: 5)
+        #expect(reloaded.count == 2)
+        #expect(reloaded.first?.id == s2.id)
+
+        await store2.delete(id: s2.id)
+        let afterDelete = await store2.recent(limit: 5)
+        #expect(afterDelete.count == 1)
+        #expect(afterDelete.first?.id == s1.id)
+    }
+
+    @Test("AntigravityStreamParser builds safe --print= CLI args and parses NDJSON events")
+    func antigravityParserAndCLIArgs() {
+        let args = AntigravityStreamParser.buildCLIArguments(
+            prompt: "hello",
+            model: "Gemini Neon (Medium)",
+            mode: "auto",
+            resumeConversationID: "cid-123"
+        )
+        #expect(args == [
+            "--output-format", "stream-json",
+            "--model", "Gemini Neon (Medium)",
+            "--mode", "auto",
+            "--resume", "cid-123",
+            "--print=hello"
+        ])
+
+        let initLine = #"{"event":"init","conversation_id":"cid-999","init":{"model":"Gemini Carbon (Low)"}}"#
+        let p1 = AntigravityStreamParser.parseNDJSONLine(initLine)
+        #expect(p1.events == [.externalSessionID("cid-999")])
+
+        let deltaLine = #"{"event":"step_update","step_update":{"conversation_id":"cid-999","step_type":"agent_response","text_delta":"你好","usage":{"input_tokens":100,"output_tokens":5}}}"#
+        let p2 = AntigravityStreamParser.parseNDJSONLine(deltaLine)
+        #expect(p2.events.contains(.contentDelta("你好")))
+        #expect(p2.events.contains(.usage(TokenUsage(promptTokens: 100, completionTokens: 5))))
+
+        let errLine = #"{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"bad model"}}"#
+        let p3 = AntigravityStreamParser.parseNDJSONLine(errLine)
+        #expect(p3.errorMessage == "bad model")
+    }
+
+    @Test("ConversationSession preserves Antigravity resume metadata, pinned order, and Markdown export")
+    func sessionMetadataPinningAndMarkdownExport() async {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-pinned-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = LocalFileSessionStore(fileURL: tmp, capacity: 2)
+        let pinned = ConversationSession(
+            messages: [
+                ConversationMessage(role: .user, displayText: "记住暗号"),
+                ConversationMessage(role: .assistant, displayText: "记住啦～")
+            ],
+            backend: .antigravity,
+            externalSessionID: "agy-cid-42",
+            isPinned: true,
+            modelID: "Gemini Neon (Medium)"
+        )
+        let u1 = ConversationSession(messages: [ConversationMessage(role: .user, displayText: "普通对话 1")])
+        let u2 = ConversationSession(messages: [ConversationMessage(role: .user, displayText: "普通对话 2")])
+
+        await store.save(pinned)
+        await store.save(u1)
+        await store.save(u2)
+
+        let list = await store.recent(limit: 5)
+        #expect(list.count == 2)
+        #expect(list.first?.id == pinned.id)
+        #expect(list.first?.externalSessionID == "agy-cid-42")
+        #expect(list.first?.backend == .antigravity)
+
+        let md = pinned.exportAsMarkdown(assistantName: "Hiyori · AGY")
+        #expect(md.contains("# 记住暗号"))
+        #expect(md.contains("agy-cid-42"))
+        #expect(md.contains("### Hiyori · AGY"))
     }
 }

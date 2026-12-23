@@ -1,4 +1,4 @@
-name: Glint
+name: Vesper
 options:
   bundleIdPrefix: com.guan
   developmentLanguage: zh-Hans
@@ -9,7 +9,7 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     DEAD_CODE_STRIPPING: YES
 targets:
-  GlintCore:
+  VesperCore:
     type: framework
     platform: macOS
     deploymentTarget: "26.0"
@@ -18,42 +18,42 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.guan.GlintCore
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.VesperCore
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Automatic
         ENABLE_HARDENED_RUNTIME: false
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SKIP_INSTALL: YES
-  Glint:
+  Vesper:
     type: application
     platform: macOS
     deploymentTarget: "26.0"
     sources:
       - path: Sources/App
         excludes:
-          - Glint.entitlements
+          - Vesper.entitlements
           - Info.plist
     info:
       path: Sources/App/Info.plist
       properties:
-        CFBundleDisplayName: Glint
+        CFBundleDisplayName: Vesper
         CFBundleIconFile: AppIcon
-        CFBundleName: Glint
+        CFBundleName: Vesper
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         LSUIElement: true
         LSMinimumSystemVersion: "26.0"
-        NSAppleEventsUsageDescription: "Glint uses Apple Events when capturing selected text from apps such as Microsoft Office."
+        NSAppleEventsUsageDescription: "Vesper uses Apple Events when capturing selected text from apps such as Microsoft Office."
         NSHumanReadableCopyright: "Copyright © 2026 guan."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_NAME: Glint
-        PRODUCT_MODULE_NAME: Glint
-        PRODUCT_BUNDLE_IDENTIFIER: com.guan.Glint
-        CODE_SIGN_ENTITLEMENTS: Sources/App/Glint.entitlements
+        PRODUCT_NAME: Vesper
+        PRODUCT_MODULE_NAME: Vesper
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.Vesper
+        CODE_SIGN_ENTITLEMENTS: Sources/App/Vesper.entitlements
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
@@ -63,11 +63,11 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Sources/App/Info.plist
     dependencies:
-      - target: GlintCore
+      - target: VesperCore
       - package: OpenSelection
       - package: KeyboardShortcuts
       - package: Textual
-  GlintCoreTests:
+  VesperCoreTests:
     type: bundle.unit-test
     platform: macOS
     deploymentTarget: "26.0"
@@ -76,12 +76,12 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.guan.GlintCoreTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.guan.VesperCoreTests
         CODE_SIGN_IDENTITY: "-"
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
     dependencies:
-      - target: GlintCore
+      - target: VesperCore
 packages:
   OpenSelection:
     url: https://github.com/ganeshmshetty/OpenSelection.git
@@ -93,14 +93,14 @@ packages:
     url: https://github.com/gonzalezreal/textual.git
     from: 0.5.0
 schemes:
-  Glint:
+  Vesper:
     build:
       targets:
-        Glint: all
-        GlintCore: all
+        Vesper: all
+        VesperCore: all
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - GlintCoreTests
+        - VesperCoreTests

@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Observation
-import GlintCore
+import VesperCore
 
 @Observable
 @MainActor
@@ -13,6 +13,10 @@ final class CardSessionCoordinator {
 
     var phase: CardDisplayPhase = .hidden
     var sessionID: UUID = UUID()
+    var sessionBackend: ChatBackendKind = .openAICompatible
+    var externalSessionID: String?
+    var sessionTitle: String?
+    var isSessionPinned: Bool = false
     var branchMetadata: BranchMetadata?
     var isInheritedHistoryExpanded: Bool = false
     var context: CapturedContext?
@@ -35,6 +39,9 @@ final class CardSessionCoordinator {
     var onPinChanged: ((Bool) -> Void)?
     var onRequestBranch: ((BranchLaunchRequest) -> Void)?
     var onRequestCaptureFullScreen: (() -> Void)?
+    var onRequestCaptureScreenForSend: (() async -> ImageAttachment?)?
+    var onStreamingStateChanged: ((Bool) -> Void)?
+    var onAssistantDelta: ((String) -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -52,6 +59,157 @@ final class CardSessionCoordinator {
         self.sessionStore = sessionStore
         self.actionRegistry = actionRegistry
         self.isPinned = settingsStore.settings.pinnedByDefault
+        self.sessionBackend = settingsStore.settings.chatBackend
+        refreshRecentSessions()
+    }
+
+    var assistantDisplayName: String {
+        if sessionBackend == .antigravity {
+            return "Hiyori · AGY"
+        }
+        return settingsStore.settings.companionPersonaEnabled ? "Hiyori" : "Vesper"
+    }
+
+    var isAutoScreenCaptureEnabled: Bool {
+        settingsStore.settings.autoAttachScreenOnSend
+    }
+
+    func toggleAutoScreenCapture() {
+        settingsStore.settings.autoAttachScreenOnSend.toggle()
+        errorMessage = nil
+    }
+
+    func switchBackend(_ backend: ChatBackendKind) {
+        guard !isStreaming else { return }
+        settingsStore.settings.chatBackend = backend
+        if sessionBackend != backend {
+            sessionBackend = backend
+            // Switching backend inside an existing session starts a clean external thread ID.
+            externalSessionID = nil
+        }
+    }
+
+    var activeModelDisplay: String {
+        switch sessionBackend {
+        case .openAICompatible:
+            return settingsStore.settings.effectiveModel(forVision: false)
+        case .antigravity:
+            let m = settingsStore.settings.antigravityModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return m.isEmpty ? AppSettings.defaultAntigravityModel : m
+        }
+    }
+
+    var quickSwitchModels: [String] {
+        switch sessionBackend {
+        case .antigravity:
+            var list = AntigravityProvider.curatedModels.map(\.id)
+            let current = activeModelDisplay
+            if !list.contains(current) { list.insert(current, at: 0) }
+            return list
+        case .openAICompatible:
+            var list = settingsStore.availableModels.map(\.id)
+            let current = activeModelDisplay
+            if !list.contains(current) {
+                list.insert(current, at: 0)
+            }
+            let vision = settingsStore.settings.visionModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !vision.isEmpty && !list.contains(vision) {
+                list.append(vision)
+            }
+            for preset in ["deepseek-v4.1-flash", "glm-5.4", "minimax-m4", "hy4flash-free"] where !list.contains(preset) {
+                list.append(preset)
+            }
+            return list
+        }
+    }
+
+    func selectModel(_ modelID: String) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch sessionBackend {
+        case .openAICompatible:
+            settingsStore.settings.defaultModel = trimmed
+        case .antigravity:
+            settingsStore.settings.antigravityModel = trimmed
+        }
+    }
+
+    func loadSession(_ session: ConversationSession) {
+        cancelStreamInternal()
+        persistCurrentSession()
+        sessionID = session.id
+        sessionBackend = session.backend
+        externalSessionID = session.externalSessionID
+        sessionTitle = session.title
+        isSessionPinned = session.isPinned
+        branchMetadata = nil
+        isInheritedHistoryExpanded = false
+        context = session.context
+        messages = session.messages
+        isContextExpanded = session.messages.isEmpty
+        subSelection = nil
+        pendingImage = nil
+        errorMessage = nil
+        phase = session.messages.isEmpty ? (session.context == nil ? .ready : .contextAttached) : .conversing
+        onRequestFocusComposer?()
+    }
+
+    func togglePinSession(_ session: ConversationSession) {
+        var updated = session
+        updated.isPinned.toggle()
+        if session.id == sessionID {
+            isSessionPinned = updated.isPinned
+        }
+        Task { [sessionStore] in
+            await sessionStore.save(updated)
+            let list = await sessionStore.recent(limit: 30)
+            await MainActor.run {
+                self.recentSessions = list
+            }
+        }
+    }
+
+    func deleteSession(id: UUID) {
+        if id == sessionID {
+            cancelStreamInternal()
+            onStreamingStateChanged?(false)
+            resetSessionState()
+        }
+        Task { [sessionStore] in
+            await sessionStore.delete(id: id)
+            let updated = await sessionStore.recent(limit: 30)
+            await MainActor.run {
+                self.recentSessions = updated
+            }
+        }
+    }
+
+    func clearUnpinnedSessions() {
+        let toDelete = recentSessions.filter { !$0.isPinned }.map(\.id)
+        if !isSessionPinned && toDelete.contains(sessionID) {
+            cancelStreamInternal()
+            onStreamingStateChanged?(false)
+            resetSessionState()
+        }
+        Task { [sessionStore] in
+            for id in toDelete {
+                await sessionStore.delete(id: id)
+            }
+            let updated = await sessionStore.recent(limit: 30)
+            await MainActor.run {
+                self.recentSessions = updated
+            }
+        }
+    }
+
+    func exportCurrentSessionMarkdown() {
+        let current = makeSessionSnapshot()
+        copyToPasteboard(current.exportAsMarkdown(assistantName: assistantDisplayName), feedbackKey: "header.export")
+    }
+
+    func copySessionMarkdown(_ session: ConversationSession) {
+        let name = session.backend == .antigravity ? "Hiyori · AGY" : assistantDisplayName
+        copyToPasteboard(session.exportAsMarkdown(assistantName: name), feedbackKey: "history.export.\(session.id.uuidString)")
     }
 
     var isStreaming: Bool {
@@ -71,12 +229,13 @@ final class CardSessionCoordinator {
         actionRegistry.availableActions(for: snapshot)
     }
 
-    var activeModelDisplay: String {
-        settingsStore.settings.effectiveModel(forVision: false)
-    }
-
     var activeVisionModelDisplay: String {
-        settingsStore.settings.effectiveModel(forVision: true)
+        switch sessionBackend {
+        case .antigravity:
+            return activeModelDisplay
+        case .openAICompatible:
+            return settingsStore.settings.effectiveModel(forVision: true)
+        }
     }
 
     var hasPreviousSessionToRestore: Bool {
@@ -96,7 +255,11 @@ final class CardSessionCoordinator {
     }
 
     var canSendInCurrent: Bool {
-        !isStreaming && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImage != nil)
+        !isStreaming && !isCapturingFullScreen && (
+            !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || pendingImage != nil
+                || isAutoScreenCaptureEnabled
+        )
     }
 
     /// Branching makes sense whenever the card already has context/messages (or a sub-selection),
@@ -120,6 +283,7 @@ final class CardSessionCoordinator {
         errorMessage = nil
         if phase == .hidden {
             if !hasActiveContent {
+                sessionBackend = settingsStore.settings.chatBackend
                 phase = .ready
                 isContextExpanded = true
             } else if !messages.isEmpty {
@@ -331,11 +495,12 @@ final class CardSessionCoordinator {
 
     func sendComposerQuestion() {
         let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let image = pendingImage
-        guard !typed.isEmpty || image != nil else { return }
-        guard !isStreaming else { return }
+        let manualImage = pendingImage
+        let shouldAutoCapture = manualImage == nil && isAutoScreenCaptureEnabled
+        guard !typed.isEmpty || manualImage != nil || shouldAutoCapture else { return }
+        guard !isStreaming && !isCapturingFullScreen else { return }
 
-        let question = typed.isEmpty ? "请简要说明这张屏幕截图的内容。" : typed
+        let question = typed.isEmpty ? "请看看当前屏幕画面，帮我简要说明或回答。" : typed
         let quote = subSelection?.text
         let includeContext = (messages.isEmpty && (branchMetadata?.inheritedMessages.isEmpty ?? true)) ? context?.trimmedText : nil
         let prompt = PromptTemplates.questionPrompt(
@@ -348,12 +513,28 @@ final class CardSessionCoordinator {
         subSelection = nil
         pendingImage = nil
 
+        if shouldAutoCapture, let captureHandler = onRequestCaptureScreenForSend {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let captured = await captureHandler()
+                self.sendTurn(
+                    displayText: question,
+                    promptText: prompt,
+                    actionTag: nil,
+                    attachedQuote: quote,
+                    attachedImage: captured,
+                    modelOverride: nil
+                )
+            }
+            return
+        }
+
         sendTurn(
             displayText: question,
             promptText: prompt,
             actionTag: nil,
             attachedQuote: quote,
-            attachedImage: image,
+            attachedImage: manualImage,
             modelOverride: nil
         )
     }
@@ -361,12 +542,13 @@ final class CardSessionCoordinator {
     func sendBranchFromComposer() {
         let question = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let quote = subSelection
-        let image = pendingImage
-        guard !question.isEmpty || quote != nil || image != nil else { return }
+        let manualImage = pendingImage
+        let shouldAutoCapture = manualImage == nil && isAutoScreenCaptureEnabled && !question.isEmpty
+        guard !question.isEmpty || quote != nil || manualImage != nil else { return }
 
         let inheritedHistory = fullHistorySnapshotForBranch()
         let nextDepth = (branchMetadata?.depth ?? 0) + 1
-        let anchor = quote?.text ?? (question.isEmpty ? image?.label : question)
+        let anchor = quote?.text ?? (question.isEmpty ? manualImage?.label : question)
 
         let displayText: String
         let promptText: String
@@ -391,7 +573,7 @@ final class CardSessionCoordinator {
             )
             actionTag = "explain"
             attachedQuote = quote.text
-        } else if image != nil {
+        } else if manualImage != nil {
             displayText = "分析截图"
             promptText = "请简要说明这张屏幕截图的内容。"
             actionTag = nil
@@ -411,6 +593,26 @@ final class CardSessionCoordinator {
             anchorLabel: anchor,
             inheritedMessages: inheritedHistory
         )
+
+        if shouldAutoCapture, let captureHandler = onRequestCaptureScreenForSend {
+            let inheritedContext = context
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let captured = await captureHandler()
+                let request = BranchLaunchRequest(
+                    metadata: metadata,
+                    inheritedContext: inheritedContext,
+                    displayText: displayText,
+                    promptText: promptText,
+                    actionTag: actionTag,
+                    attachedQuote: attachedQuote,
+                    attachedImage: captured
+                )
+                self.onRequestBranch?(request)
+            }
+            return
+        }
+
         let request = BranchLaunchRequest(
             metadata: metadata,
             inheritedContext: context,
@@ -418,7 +620,7 @@ final class CardSessionCoordinator {
             promptText: promptText,
             actionTag: actionTag,
             attachedQuote: attachedQuote,
-            attachedImage: image
+            attachedImage: manualImage
         )
         onRequestBranch?(request)
     }
@@ -532,6 +734,7 @@ final class CardSessionCoordinator {
         }
         streamingMessageID = nil
         phase = messages.isEmpty ? (context == nil ? .ready : .contextAttached) : .conversing
+        onStreamingStateChanged?(false)
         persistCurrentSession()
     }
 
@@ -544,15 +747,7 @@ final class CardSessionCoordinator {
 
     func restoreLatestSession() {
         guard let last = recentSessions.first else { return }
-        cancelStreamInternal()
-        sessionID = last.id
-        context = last.context
-        messages = last.messages
-        isContextExpanded = last.messages.isEmpty
-        subSelection = nil
-        errorMessage = nil
-        phase = last.messages.isEmpty ? (last.context == nil ? .ready : .contextAttached) : .conversing
-        onRequestFocusComposer?()
+        loadSession(last)
     }
 
     func handleEscape() {
@@ -619,8 +814,12 @@ final class CardSessionCoordinator {
         pendingContentDelta = ""
         pendingReasoningDelta = ""
         phase = .streaming
+        onStreamingStateChanged?(true)
 
-        let systemPrompt = PromptTemplates.systemPrompt(override: settingsStore.settings.systemPromptOverride)
+        let latestActionTag = history.last(where: { $0.role == .user })?.actionTag
+        // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
+        let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
+        let systemPrompt = PromptTemplates.systemPrompt(for: settingsStore.settings, actionTag: latestActionTag)
         let fullMessages = (branchMetadata?.inheritedMessages ?? []) + history
         let containsImage = fullMessages.contains { msg in
             msg.parts.contains { part in
@@ -628,13 +827,22 @@ final class CardSessionCoordinator {
                 return false
             }
         }
-        let model = modelOverride ?? settingsStore.settings.effectiveModel(forVision: containsImage)
+        let model: String
+        if let modelOverride {
+            model = modelOverride
+        } else if effectiveBackend == .antigravity {
+            let m = settingsStore.settings.antigravityModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            model = m.isEmpty ? AppSettings.defaultAntigravityModel : m
+        } else {
+            model = settingsStore.settings.effectiveModel(forVision: containsImage)
+        }
         let request = ChatRequest(
             model: model,
             systemPrompt: systemPrompt,
-            messages: fullMessages
+            messages: fullMessages,
+            externalSessionID: effectiveBackend == .antigravity ? externalSessionID : nil
         )
-        let provider = settingsStore.makeProvider()
+        let provider = settingsStore.makeProvider(for: effectiveBackend)
 
         streamTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -648,6 +856,10 @@ final class CardSessionCoordinator {
                     case .contentDelta(let delta):
                         self.pendingContentDelta.append(contentsOf: delta)
                         self.scheduleFlush()
+                    case .externalSessionID(let cid):
+                        if !cid.isEmpty {
+                            self.externalSessionID = cid
+                        }
                     case .usage(let usage):
                         if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                             self.messages[idx].usage = usage
@@ -662,6 +874,7 @@ final class CardSessionCoordinator {
                 }
                 self.streamingMessageID = nil
                 self.phase = .conversing
+                self.onStreamingStateChanged?(false)
                 self.persistCurrentSession()
             } catch let aiError as AIError where aiError == .cancelled {
                 self.flushBufferedDeltas()
@@ -670,6 +883,7 @@ final class CardSessionCoordinator {
                 }
                 self.streamingMessageID = nil
                 self.phase = .conversing
+                self.onStreamingStateChanged?(false)
                 self.persistCurrentSession()
             } catch {
                 self.flushBufferedDeltas()
@@ -680,6 +894,7 @@ final class CardSessionCoordinator {
                 self.errorMessage = error.localizedDescription
                 self.streamingMessageID = nil
                 self.phase = .conversing
+                self.onStreamingStateChanged?(false)
             }
         }
     }
@@ -709,8 +924,10 @@ final class CardSessionCoordinator {
             pendingReasoningDelta = ""
         }
         if !pendingContentDelta.isEmpty {
-            messages[idx].displayText.append(contentsOf: pendingContentDelta)
+            let chunk = pendingContentDelta
+            messages[idx].displayText.append(contentsOf: chunk)
             pendingContentDelta = ""
+            onAssistantDelta?(chunk)
         }
     }
 
@@ -724,12 +941,17 @@ final class CardSessionCoordinator {
     func cancelAndCleanupForClose() {
         flushBufferedDeltas()
         cancelStreamInternal()
+        onStreamingStateChanged?(false)
         persistCurrentSession()
         phase = .hidden
     }
 
     private func resetSessionState() {
         sessionID = UUID()
+        sessionBackend = settingsStore.settings.chatBackend
+        externalSessionID = nil
+        sessionTitle = nil
+        isSessionPinned = false
         branchMetadata = nil
         isInheritedHistoryExpanded = false
         context = nil
@@ -745,9 +967,8 @@ final class CardSessionCoordinator {
         phase = .ready
     }
 
-    private func persistCurrentSession() {
-        guard hasActiveContent else { return }
-        let snapshot = ConversationSession(
+    private func makeSessionSnapshot() -> ConversationSession {
+        ConversationSession(
             id: sessionID,
             context: context,
             messages: messages.map {
@@ -755,11 +976,21 @@ final class CardSessionCoordinator {
                 copy.isStreaming = false
                 return copy
             },
-            updatedAt: Date()
+            updatedAt: Date(),
+            title: sessionTitle,
+            backend: sessionBackend,
+            externalSessionID: externalSessionID,
+            isPinned: isSessionPinned,
+            modelID: activeModelDisplay
         )
+    }
+
+    private func persistCurrentSession() {
+        guard hasActiveContent else { return }
+        let snapshot = makeSessionSnapshot()
         Task { [sessionStore] in
             await sessionStore.save(snapshot)
-            let recent = await sessionStore.recent(limit: 5)
+            let recent = await sessionStore.recent(limit: 30)
             await MainActor.run {
                 self.recentSessions = recent
             }
@@ -768,7 +999,7 @@ final class CardSessionCoordinator {
 
     private func refreshRecentSessions() {
         Task { [sessionStore] in
-            let recent = await sessionStore.recent(limit: 5)
+            let recent = await sessionStore.recent(limit: 30)
             await MainActor.run {
                 self.recentSessions = recent
             }

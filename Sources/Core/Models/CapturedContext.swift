@@ -31,7 +31,7 @@ public struct SourceAppInfo: Sendable, Codable, Equatable {
     }
 }
 
-public struct CapturedContext: Sendable, Identifiable, Equatable {
+public struct CapturedContext: Sendable, Identifiable, Codable, Equatable {
     public let id: UUID
     public let origin: ContextOrigin
     public var text: String?

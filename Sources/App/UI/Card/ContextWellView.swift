@@ -1,5 +1,5 @@
 import SwiftUI
-import GlintCore
+import VesperCore
 
 struct ContextWellView: View {
     let context: CapturedContext
@@ -42,7 +42,7 @@ struct ContextWellView: View {
                 Button(action: onCopy) {
                     Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isCopied ? .green : .secondary)
+                        .foregroundStyle(isCopied ? GlassTokens.softLilac : .secondary)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 20, height: 20)
                         .contentShape(.circle)
@@ -85,11 +85,7 @@ struct ContextWellView: View {
         .background(wellBackground)
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(
-                    tuning.prominentSolidFill
-                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.78 : 0.68)
-                        : Color.primary.opacity(colorScheme == .dark ? 0.34 : 0.25)
-                )
+                .fill(GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.72 : 0.58))
                 .frame(width: 2.5)
                 .padding(.vertical, 8)
                 .padding(.leading, 4)

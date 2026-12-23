@@ -1,14 +1,14 @@
 import Foundation
 import Observation
 import ServiceManagement
-import GlintCore
+import VesperCore
 
 @Observable
 @MainActor
 final class SettingsStore {
     static let shared = SettingsStore()
 
-    private static let defaultsKey = "glint.settings.v1"
+    private static let defaultsKey = "vesper.settings.v1"
     private static let apiKeyAccount = "gateway.apiKey"
 
     private let defaults: UserDefaults
@@ -47,12 +47,29 @@ final class SettingsStore {
         self.apiKey = secretStore.get(account: Self.apiKeyAccount) ?? ""
     }
 
+    var isAntigravityCLIInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: settings.antigravityBinaryPath)
+    }
+
     func makeProvider() -> OpenAICompatibleProvider {
         OpenAICompatibleProvider(
             baseURL: settings.baseURL,
             apiKey: apiKey,
             timeoutInterval: settings.streamTimeoutSeconds
         )
+    }
+
+    func makeProvider(for backend: ChatBackendKind) -> any AIProviderProtocol {
+        switch backend {
+        case .openAICompatible:
+            return makeProvider()
+        case .antigravity:
+            return AntigravityProvider(
+                binaryPath: settings.antigravityBinaryPath,
+                mode: settings.antigravityMode,
+                workingDirectory: settings.antigravityWorkingDirectory
+            )
+        }
     }
 
     func fetchModels() async throws -> [ModelDescriptor] {

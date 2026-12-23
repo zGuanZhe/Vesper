@@ -1,8 +1,30 @@
 import Foundation
 
+public enum ChatBackendKind: String, CaseIterable, Sendable, Codable, Identifiable {
+    case openAICompatible
+    case antigravity
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .openAICompatible: return "极速网关"
+        case .antigravity: return "Antigravity"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .openAICompatible: return "网关"
+        case .antigravity: return "AGY"
+        }
+    }
+}
+
 public enum StreamEvent: Sendable, Equatable {
     case reasoningDelta(String)
     case contentDelta(String)
+    case externalSessionID(String)
     case usage(TokenUsage)
     case finished
 }
@@ -26,6 +48,8 @@ public enum AIError: Error, LocalizedError, Sendable, Equatable {
     case httpStatus(Int, String?)
     case emptyResponse
     case cancelled
+    case cliUnavailable(String)
+    case providerMessage(String)
 
     public var errorDescription: String? {
         switch self {
@@ -53,6 +77,10 @@ public enum AIError: Error, LocalizedError, Sendable, Equatable {
             return "模型没有返回有效内容。"
         case .cancelled:
             return "已停止生成。"
+        case .cliUnavailable(let path):
+            return "未找到 Antigravity CLI：\(path)"
+        case .providerMessage(let message):
+            return message
         }
     }
 }

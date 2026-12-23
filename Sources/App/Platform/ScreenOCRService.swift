@@ -5,7 +5,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
-import GlintCore
+import VesperCore
 
 struct OCRCaptureResult: Sendable {
     let text: String
@@ -39,7 +39,7 @@ final class ScreenOCRService {
 
     func captureRegion() async throws -> (image: CGImage, pngData: Data?, releasePoint: CGPoint)? {
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("glint-ocr-\(UUID().uuidString).png")
+            .appendingPathComponent("vesper-ocr-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let process = Process()
@@ -80,7 +80,7 @@ final class ScreenOCRService {
 
     func captureFullScreen(on targetScreen: NSScreen? = nil) async throws -> ImageAttachment? {
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("glint-screen-\(UUID().uuidString).jpg")
+            .appendingPathComponent("vesper-screen-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first
@@ -303,7 +303,7 @@ final class ScreenOCRService {
             .init(kCTFontAttributeName as String): font,
             .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
         ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Glint OCR warm up", attributes: attrs))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Vesper OCR warm up", attributes: attrs))
         ctx.textPosition = CGPoint(x: 16, y: 32)
         CTLineDraw(line, ctx)
         return ctx.makeImage()

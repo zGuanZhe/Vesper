@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import GlintCore
+import VesperCore
 
 @MainActor
 final class CardPanelController {
@@ -11,6 +11,8 @@ final class CardPanelController {
     private var panel: GlassCardPanel?
     private var lastDesiredHeight: CGFloat = GlassTokens.minPanelHeight
     private var squeezedWidthOverride: CGFloat?
+    private var growsUpwardAnchor: Bool = false
+    private var isCompanionDocked: Bool = false
     private var selectionProbeTask: Task<Void, Never>?
     private nonisolated(unsafe) var reduceTransparencyObserver: NSObjectProtocol?
     private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
@@ -167,7 +169,7 @@ final class CardPanelController {
 
     /// ⌥A always initiates a fresh conversation (saving the previous one for ⌘Z restore).
     /// Pressing ⌥A again while already on an empty focused card smoothly dismisses it.
-    func startNewConversationFromHotkey() {
+    func startNewConversationFromHotkey(preferredCompanionFrame: NSRect? = nil) {
         if let panel, panel.isVisible {
             if !coordinator.hasActiveContent && !coordinator.isStreaming {
                 if panel.isKeyWindow {
@@ -179,6 +181,9 @@ final class CardPanelController {
                 return
             }
             coordinator.startNewConversation()
+            if let preferredCompanionFrame {
+                repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
+            }
             panel.makeKeyAndOrderFront(nil)
             focusComposer()
             resizePanelToFit(height: lastDesiredHeight, animated: true)
@@ -186,7 +191,69 @@ final class CardPanelController {
         }
 
         coordinator.startNewConversation()
-        show(near: NSEvent.mouseLocation, focusComposer: true)
+        if let preferredCompanionFrame {
+            showAbove(companionFrame: preferredCompanionFrame, focusComposer: true)
+        } else {
+            show(near: NSEvent.mouseLocation, focusComposer: true)
+        }
+    }
+
+    func showAbove(companionFrame: NSRect, focusComposer shouldFocus: Bool = true) {
+        let panel = ensurePanel()
+        coordinator.prepareForOpen()
+        panel.updateAppearance(coordinator.settingsStore.settings.appearance)
+        syncAccessibilitySurface()
+
+        let targetWidth = preferredWidth
+        let targetHeight = min(max(lastDesiredHeight, GlassTokens.minPanelHeight), GlassTokens.maxPanelHeight)
+        let size = CGSize(width: targetWidth, height: targetHeight)
+        let center = CGPoint(x: companionFrame.midX, y: companionFrame.midY)
+        let visible = (screenContaining(point: center) ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let placement = CompanionAnchorLayout.placedOriginAbove(
+            companionFrame: companionFrame,
+            cardSize: size,
+            visibleFrame: visible,
+            gap: 6,
+            margin: GlassTokens.screenMargin
+        )
+        growsUpwardAnchor = placement.growsUpward
+        isCompanionDocked = true
+
+        presentPanel(
+            panel,
+            origin: placement.origin,
+            size: size,
+            focusComposer: shouldFocus
+        )
+    }
+
+    func followCompanionMove(companionFrame: NSRect) {
+        guard isCompanionDocked, let panel, panel.isVisible else { return }
+        repositionAbove(companionFrame: companionFrame, animated: false)
+    }
+
+    private func repositionAbove(companionFrame: NSRect, animated: Bool) {
+        guard let panel else { return }
+        let size = panel.frame.size
+        let center = CGPoint(x: companionFrame.midX, y: companionFrame.midY)
+        let visible = (screenContaining(point: center) ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let placement = CompanionAnchorLayout.placedOriginAbove(
+            companionFrame: companionFrame,
+            cardSize: size,
+            visibleFrame: visible,
+            gap: 6,
+            margin: GlassTokens.screenMargin
+        )
+        growsUpwardAnchor = placement.growsUpward
+        isCompanionDocked = true
+        let target = NSRect(origin: placement.origin, size: size)
+        if animated {
+            animateToFrame(target, duration: 0.16)
+        } else {
+            panel.setFrame(target, display: true)
+        }
     }
 
     func toggleFromHotkey() {
@@ -194,6 +261,8 @@ final class CardPanelController {
     }
 
     func show(near anchorPoint: CGPoint? = nil, focusComposer shouldFocus: Bool = true) {
+        growsUpwardAnchor = false
+        isCompanionDocked = false
         let panel = ensurePanel()
         coordinator.prepareForOpen()
         panel.updateAppearance(coordinator.settingsStore.settings.appearance)
@@ -228,6 +297,8 @@ final class CardPanelController {
             return
         }
         selectionProbeTask?.cancel()
+        growsUpwardAnchor = false
+        isCompanionDocked = false
         if isBranch {
             coordinator.cancelAndCleanupForClose()
         } else {
@@ -307,7 +378,7 @@ final class CardPanelController {
 
     func focusComposer() {
         panel?.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .glintFocusComposer, object: coordinator.windowID)
+        NotificationCenter.default.post(name: .vesperFocusComposer, object: coordinator.windowID)
     }
 
     // MARK: - Private
@@ -444,23 +515,15 @@ final class CardPanelController {
         let targetHeight = min(max(height, GlassTokens.minPanelHeight), GlassTokens.maxPanelHeight)
         let current = panel.frame
 
-        // Anchor the top-left corner so the header and close button never jump under the cursor.
-        var newX = current.origin.x
-        var newY = current.maxY - targetHeight
-
         let screen = screenContaining(point: CGPoint(x: current.midX, y: current.midY))
-        if let visible = screen?.visibleFrame {
-            let margin = GlassTokens.screenMargin
-            newX = min(max(newX, visible.minX + margin), visible.maxX - targetWidth - margin)
-            if newY < visible.minY + margin {
-                newY = visible.minY + margin
-            }
-            if newY + targetHeight > visible.maxY - margin {
-                newY = visible.maxY - targetHeight - margin
-            }
-        }
-
-        let newFrame = NSRect(x: newX, y: newY, width: targetWidth, height: targetHeight)
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let newFrame = CompanionAnchorLayout.resizedFrame(
+            currentFrame: current,
+            targetSize: CGSize(width: targetWidth, height: targetHeight),
+            growsUpward: growsUpwardAnchor,
+            visibleFrame: visible,
+            margin: GlassTokens.screenMargin
+        )
         guard abs(newFrame.origin.x - current.origin.x) > 0.5
             || abs(newFrame.origin.y - current.origin.y) > 0.5
             || abs(newFrame.width - current.width) > 0.5
@@ -508,5 +571,5 @@ final class CardPanelController {
 }
 
 extension Notification.Name {
-    static let glintFocusComposer = Notification.Name("com.guan.Glint.focusComposer")
+    static let vesperFocusComposer = Notification.Name("com.guan.Vesper.focusComposer")
 }

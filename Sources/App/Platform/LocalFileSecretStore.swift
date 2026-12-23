@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import GlintCore
+import VesperCore
 
 public final class LocalFileSecretStore: SecretStoreProtocol, @unchecked Sendable {
     public static let shared = LocalFileSecretStore()
@@ -15,7 +15,7 @@ public final class LocalFileSecretStore: SecretStoreProtocol, @unchecked Sendabl
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-            self.fileURL = support.appendingPathComponent("Glint/secrets.json")
+            self.fileURL = support.appendingPathComponent("Vesper/secrets.json")
         }
     }
 

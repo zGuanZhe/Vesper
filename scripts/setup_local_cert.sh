@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CERT_NAME="${GLINT_CERT_NAME:-Glint Local Dev}"
+CERT_NAME="${VESPER_CERT_NAME:-Vesper Local Dev}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -23,11 +23,11 @@ openssl pkcs12 -export -legacy \
   -in "${TMP_DIR}/dev.crt" \
   -inkey "${TMP_DIR}/dev.key" \
   -out "${TMP_DIR}/dev.p12" \
-  -password pass:glint-local
+  -password pass:vesper-local
 
 security import "${TMP_DIR}/dev.p12" \
   -k "${HOME}/Library/Keychains/login.keychain-db" \
-  -P glint-local \
+  -P vesper-local \
   -T /usr/bin/codesign
 
 cat <<EOF

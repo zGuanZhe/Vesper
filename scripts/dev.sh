@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-CERT_NAME="${GLINT_CERT_NAME:-Glint Local Dev}"
+CERT_NAME="${VESPER_CERT_NAME:-Vesper Local Dev}"
 DERIVED_DATA="${ROOT_DIR}/build/DerivedData"
-APP_SRC="${DERIVED_DATA}/Build/Products/Debug/Glint.app"
+APP_SRC="${DERIVED_DATA}/Build/Products/Debug/Vesper.app"
 INSTALL_DIR="${HOME}/Applications"
-APP_DST="${INSTALL_DIR}/Glint.app"
+APP_DST="${INSTALL_DIR}/Vesper.app"
 STAMP_FILE="${DERIVED_DATA}/.project_stamp"
 
 SIGN_IDENTITY="-"
@@ -20,10 +20,10 @@ else
 fi
 
 mkdir -p "${DERIVED_DATA}"
-# Only regenerate Glint.xcodeproj when project.yml or the set of source/test files changes.
+# Only regenerate Vesper.xcodeproj when project.yml or the set of source/test files changes.
 CURRENT_STAMP="$( (cat project.yml; find Sources Tests -type f | sort) | shasum -a 256 | awk '{print $1}' )"
 PREV_STAMP="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
-if [[ ! -d Glint.xcodeproj || "${CURRENT_STAMP}" != "${PREV_STAMP}" || "${1:-}" == "--regen" ]]; then
+if [[ ! -d Vesper.xcodeproj || "${CURRENT_STAMP}" != "${PREV_STAMP}" || "${1:-}" == "--regen" ]]; then
   xcodegen generate --spec project.yml
   echo "${CURRENT_STAMP}" > "${STAMP_FILE}"
 else
@@ -32,8 +32,8 @@ fi
 
 if command -v xcbeautify >/dev/null 2>&1; then
   xcodebuild build \
-    -project Glint.xcodeproj \
-    -scheme Glint \
+    -project Vesper.xcodeproj \
+    -scheme Vesper \
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
@@ -42,8 +42,8 @@ if command -v xcbeautify >/dev/null 2>&1; then
     | xcbeautify
 else
   xcodebuild build \
-    -project Glint.xcodeproj \
-    -scheme Glint \
+    -project Vesper.xcodeproj \
+    -scheme Vesper \
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
@@ -53,7 +53,7 @@ else
 fi
 
 mkdir -p "${INSTALL_DIR}"
-pkill -x Glint 2>/dev/null || true
+pkill -x Vesper 2>/dev/null || true
 sleep 0.15
 rm -rf "${APP_DST}"
 ditto "${APP_SRC}" "${APP_DST}"
@@ -64,10 +64,10 @@ touch "${ROOT_DIR}/build/.metadata_never_index"
 rm -rf "${APP_SRC}"
 
 if [[ "${SIGN_IDENTITY}" != "-" ]]; then
-  if [[ -d "${APP_DST}/Contents/Frameworks/GlintCore.framework" ]]; then
-    codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_DST}/Contents/Frameworks/GlintCore.framework"
+  if [[ -d "${APP_DST}/Contents/Frameworks/VesperCore.framework" ]]; then
+    codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_DST}/Contents/Frameworks/VesperCore.framework"
   fi
-  codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ROOT_DIR}/Sources/App/Glint.entitlements" --timestamp=none "${APP_DST}"
+  codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ROOT_DIR}/Sources/App/Vesper.entitlements" --timestamp=none "${APP_DST}"
 fi
 
 open "${APP_DST}"

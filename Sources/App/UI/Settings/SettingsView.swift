@@ -2,28 +2,277 @@ import AppKit
 import ApplicationServices
 import KeyboardShortcuts
 import SwiftUI
-import GlintCore
+import VesperCore
+
+private enum SettingsTab: String, CaseIterable, Identifiable {
+    case companion
+    case gateway
+    case general
+    case permissions
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .companion: return "桌面伴侣"
+        case .gateway: return "AI 网关"
+        case .general: return "快捷键与体验"
+        case .permissions: return "系统权限"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .companion: return "sparkles"
+        case .gateway: return "cpu"
+        case .general: return "command"
+        case .permissions: return "checkmark.shield"
+        }
+    }
+}
 
 struct SettingsView: View {
     @Bindable var settingsStore: SettingsStore
+    @Bindable var companion: CompanionPetController
     let onAppearanceChange: (AppearanceMode) -> Void
+    let onCompanionVisibilityChange: () -> Void
 
+    @State private var selectedTab: SettingsTab = .companion
     @State private var isTesting = false
     @State private var testStatus: String?
     @State private var testSucceeded = false
     @State private var isTrusted = AXIsProcessTrusted()
     @State private var showAdvancedPrompt = false
     @State private var showAPIKey = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        VStack(spacing: 0) {
+            tabHeaderBar
+
+            Divider()
+                .overlay(GlassTokens.softLilac.opacity(0.22))
+
+            Group {
+                switch selectedTab {
+                case .companion:
+                    companionTab
+                case .gateway:
+                    gatewayTab
+                case .general:
+                    generalTab
+                case .permissions:
+                    permissionsTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .tint(GlassTokens.primaryPurple)
+        .frame(width: 560, height: 500)
+        .onAppear {
+            isTrusted = AXIsProcessTrusted()
+        }
+    }
+
+    // MARK: - Top Tab Bar
+
+    private var tabHeaderBar: some View {
+        HStack(spacing: 8) {
+            ForEach(SettingsTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    withAnimation(.spring(duration: 0.22, bounce: 0.12)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(tab.title)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? Color.white : .secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(
+                        isSelected
+                            ? GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.72 : 0.88)
+                            : Color.clear,
+                        in: Capsule()
+                    )
+                    .overlay {
+                        if isSelected {
+                            Capsule().strokeBorder(GlassTokens.softLilac.opacity(0.55), lineWidth: 0.6)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(
+            colorScheme == .dark
+                ? Color(red: 0.10, green: 0.08, blue: 0.16).opacity(0.65)
+                : Color(red: 0.96, green: 0.94, blue: 1.0).opacity(0.85)
+        )
+    }
+
+    // MARK: - Companion Tab
+
+    private var companionTab: some View {
         Form {
-            Section("快捷键") {
-                KeyboardShortcuts.Recorder("发起新对话 / 划词捕获：", name: .openGlint)
-                KeyboardShortcuts.Recorder("截图文字识别（OCR）：", name: .captureOCR)
-                KeyboardShortcuts.Recorder("附加全屏截图并提问：", name: .captureFullScreen)
+            Section("显示与位置") {
+                Toggle("启用左下角桌面伴侣（Hiyori）", isOn: $settingsStore.settings.companionEnabled)
+                    .onChange(of: settingsStore.settings.companionEnabled) { _, _ in
+                        onCompanionVisibilityChange()
+                    }
+
+                Picker("⌥A 聊天框弹出位置", selection: $settingsStore.settings.companionAnchorMode) {
+                    ForEach(CompanionAnchorMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!settingsStore.settings.companionEnabled)
+
+                Toggle("启用 Hiyori 伴侣人设（翻译自动隔离，只出纯译文）", isOn: $settingsStore.settings.companionPersonaEnabled)
+                Toggle("发送消息默认自动附带当前屏幕截图（⌘I）", isOn: $settingsStore.settings.autoAttachScreenOnSend)
             }
 
-            Section("AI 网关（OpenAI 兼容）") {
+            Section("姿态与跟随手感（实时生效）") {
+                sliderRow(
+                    title: "角色缩放",
+                    valueText: "\(Int(round(settingsStore.settings.companionScale * 100)))%",
+                    value: $settingsStore.settings.companionScale,
+                    range: 0.7...1.5,
+                    step: 0.05
+                ) { newValue in
+                    companion.applyScale(newValue)
+                }
+
+                sliderRow(
+                    title: "向下偏移",
+                    valueText: "\(Int(round(settingsStore.settings.companionVerticalOffset * 100)))%",
+                    value: $settingsStore.settings.companionVerticalOffset,
+                    range: 0.0...0.35,
+                    step: 0.01
+                ) { newValue in
+                    companion.applyVerticalOffset(newValue)
+                }
+
+                sliderRow(
+                    title: "头部跟随幅度",
+                    valueText: "\(Int(round(settingsStore.settings.companionHeadFollowStrength * 100)))%",
+                    value: $settingsStore.settings.companionHeadFollowStrength,
+                    range: 0.0...1.5,
+                    step: 0.05
+                ) { newValue in
+                    companion.applyHeadFollowStrength(newValue)
+                }
+
+                HStack {
+                    Text("0% 仅眼球跟随 · 65% 柔和自然 · 100%+ 灵动大幅")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Button("恢复默认姿态") {
+                        settingsStore.settings.companionScale = 1.0
+                        settingsStore.settings.companionVerticalOffset = 0.14
+                        settingsStore.settings.companionHeadFollowStrength = 0.65
+                        companion.applyScale(1.0)
+                        companion.applyVerticalOffset(0.14)
+                        companion.applyHeadFollowStrength(0.65)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .disabled(!settingsStore.settings.companionEnabled)
+
+            Section("Live2D 模型包") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(companion.isLoaded ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                        .frame(width: 7, height: 7)
+                    Text(companion.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer()
+
+                    Button("导入模型 (.zip)…") {
+                        companion.importLive2DZipInteractively()
+                    }
+                    .controlSize(.small)
+
+                    if !settingsStore.settings.companionModelDirectory.isEmpty {
+                        Button("恢复默认 Hiyori") {
+                            companion.resetToDefaultHiyoriModel()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - AI Gateway Tab
+
+    private var gatewayTab: some View {
+        Form {
+            Section("默认对话引擎") {
+                Picker("新对话默认引擎", selection: $settingsStore.settings.chatBackend) {
+                    ForEach(ChatBackendKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text("顶栏模型胶囊可随时切换引擎；日常翻译动作固定走极速网关以保证毫秒级无污染输出。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Section("Antigravity 真身直连（agy CLI）") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(settingsStore.isAntigravityCLIInstalled ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                        .frame(width: 7, height: 7)
+                    Text(
+                        settingsStore.isAntigravityCLIInstalled
+                            ? "已检测到可执行 CLI · 支持多轮 --resume 续聊"
+                            : "未找到可执行 CLI，请确认路径"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Picker("Antigravity 模型", selection: $settingsStore.settings.antigravityModel) {
+                    ForEach(AntigravityProvider.curatedModels) { model in
+                        Text(model.displayName).tag(model.id)
+                    }
+                }
+
+                Picker("执行权限模式", selection: $settingsStore.settings.antigravityMode) {
+                    Text("自动（auto）").tag("auto")
+                    Text("自动接受编辑（accept-edits）").tag("accept-edits")
+                    Text("仅规划（plan）").tag("plan")
+                }
+
+                TextField("CLI 路径", text: $settingsStore.settings.antigravityBinaryPath, prompt: Text("/opt/homebrew/bin/agy"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+
+                TextField("默认工作目录（可选）", text: $settingsStore.settings.antigravityWorkingDirectory, prompt: Text("留空则使用主目录 ~"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+            }
+
+            Section("OpenAI 兼容网关（极速对话 / 翻译 / 识屏）") {
                 TextField("Base URL", text: $settingsStore.settings.baseURL, prompt: Text("http://127.0.0.1:3000/v1"))
                     .textFieldStyle(.roundedBorder)
 
@@ -49,18 +298,17 @@ struct SettingsView: View {
                             settingsStore.apiKey = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         }
                     }
-                    .help("从剪贴板粘贴 API Key")
                 }
 
                 HStack {
                     if !settingsStore.availableModels.isEmpty {
-                        Picker("默认模型", selection: $settingsStore.settings.defaultModel) {
+                        Picker("默认对话模型", selection: $settingsStore.settings.defaultModel) {
                             ForEach(settingsStore.availableModels) { model in
                                 Text(model.id).tag(model.id)
                             }
                         }
                     } else {
-                        TextField("默认模型", text: $settingsStore.settings.defaultModel, prompt: Text("deepseek-v4.1-flash"))
+                        TextField("默认对话模型", text: $settingsStore.settings.defaultModel, prompt: Text("deepseek-v4.1-flash"))
                             .textFieldStyle(.roundedBorder)
                     }
 
@@ -80,17 +328,19 @@ struct SettingsView: View {
                 if let testStatus {
                     HStack(spacing: 6) {
                         Image(systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(testSucceeded ? .green : .orange)
+                            .foregroundStyle(testSucceeded ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
                         Text(testStatus)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
 
+            Section("视觉与提示词") {
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("视觉模型覆盖（识图时自动切换）", text: $settingsStore.settings.visionModelOverride, prompt: Text("可选，如 glm-5.4 / gpt-4o"))
+                    TextField("视觉模型覆盖（自动识屏时切换）", text: $settingsStore.settings.visionModelOverride, prompt: Text("如 glm-5.4 / minimax-m4"))
                         .textFieldStyle(.roundedBorder)
-                    Text("留空则沿用默认模型；若网关中部分渠道不支持识图，建议在此指定支持视觉的模型。")
+                    Text("开启自动识屏或发送截图时自动切换到此模型，避免纯文本渠道丢图。")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -98,18 +348,32 @@ struct SettingsView: View {
                 TextField("默认译入语言", text: $settingsStore.settings.preferredTranslationLanguage, prompt: Text("简体中文"))
                     .textFieldStyle(.roundedBorder)
 
-                DisclosureGroup("自定义系统提示词", isExpanded: $showAdvancedPrompt) {
+                DisclosureGroup("自定义系统提示词（留空则使用 Hiyori 人设）", isExpanded: $showAdvancedPrompt) {
                     TextEditor(text: $settingsStore.settings.systemPromptOverride)
                         .font(.system(size: 12, design: .monospaced))
-                        .frame(height: 84)
+                        .frame(height: 86)
                         .scrollContentBackground(.hidden)
                         .padding(6)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(GlassTokens.primaryPurple.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("体验与外观") {
-                Picker("外观", selection: $settingsStore.settings.appearance) {
+    // MARK: - General & Shortcuts Tab
+
+    private var generalTab: some View {
+        Form {
+            Section("全局快捷键") {
+                KeyboardShortcuts.Recorder("呼出聊天框 / 划词捕获：", name: .openVesper)
+                KeyboardShortcuts.Recorder("关闭全部对话框：", name: .dismissAllCards)
+                KeyboardShortcuts.Recorder("区域截图文字识别（OCR）：", name: .captureOCR)
+                KeyboardShortcuts.Recorder("切换自动识屏模式：", name: .captureFullScreen)
+            }
+
+            Section("外观与交互") {
+                Picker("主题模式", selection: $settingsStore.settings.appearance) {
                     ForEach(AppearanceMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
@@ -121,24 +385,33 @@ struct SettingsView: View {
 
                 Toggle("浮卡打开时自动捕获其他应用划词", isOn: $settingsStore.settings.autoCaptureSelectionWhileOpen)
                 Toggle("重新打开时保留上次对话", isOn: $settingsStore.settings.restoreLastSessionOnReopen)
-                Toggle("默认置顶", isOn: $settingsStore.settings.pinnedByDefault)
-                Toggle("登录时自动启动", isOn: $settingsStore.settings.launchAtLogin)
+                Toggle("聊天框默认置顶（⌘P）", isOn: $settingsStore.settings.pinnedByDefault)
+                Toggle("登录 macOS 时自动启动", isOn: $settingsStore.settings.launchAtLogin)
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("系统权限") {
-                HStack {
-                    Label(
-                        isTrusted ? "辅助功能已授权" : "需要辅助功能权限（用于跨应用划词与回答内引用）",
-                        systemImage: isTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
-                    )
-                    .foregroundStyle(isTrusted ? .green : .orange)
+    // MARK: - Permissions Tab
 
+    private var permissionsTab: some View {
+        Form {
+            Section("辅助功能（跨应用划词）") {
+                HStack(spacing: 10) {
+                    Image(systemName: isTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(isTrusted ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isTrusted ? "辅助功能已授权" : "尚未授予辅助功能权限")
+                            .font(.subheadline.weight(.medium))
+                        Text("用于在其他应用中划词自动附着，以及在回复内划词开分支。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-
                     Button("刷新") {
                         isTrusted = AXIsProcessTrusted()
                     }
-
                     if !isTrusted {
                         Button("去授权") {
                             let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
@@ -147,14 +420,63 @@ struct SettingsView: View {
                                 NSWorkspace.shared.open(url)
                             }
                         }
+                        .buttonStyle(.borderedProminent)
                     }
                 }
             }
+
+            Section("屏幕录制（自动识屏与 OCR）") {
+                HStack(spacing: 10) {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 18))
+                        .foregroundStyle(GlassTokens.softLilac)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("录屏权限")
+                            .font(.subheadline.weight(.medium))
+                        Text("首次使用自动识屏（⌘I）或截图识字（⌥S）时，macOS 会弹出授权确认。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("打开系统设置") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+
+            Section("本地数据") {
+                LabeledContent("历史对话存档", value: "~/Library/Application Support/Vesper/sessions.json")
+                    .font(.caption)
+                LabeledContent("桌面伴侣资源", value: "~/Library/Application Support/Vesper/Companion/")
+                    .font(.caption)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 540)
-        .onAppear {
-            isTrusted = AXIsProcessTrusted()
+    }
+
+    // MARK: - Helpers
+
+    private func sliderRow(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        onChange: @escaping (Double) -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .frame(width: 90, alignment: .leading)
+            Slider(value: value, in: range, step: step)
+                .onChange(of: value.wrappedValue) { _, newValue in
+                    onChange(newValue)
+                }
+            Text(valueText)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(GlassTokens.primaryPurple)
+                .frame(width: 44, alignment: .trailing)
         }
     }
 

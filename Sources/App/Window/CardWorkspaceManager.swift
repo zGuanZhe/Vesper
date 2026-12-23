@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
-import GlintCore
+import VesperCore
 
-/// Coordinates the primary Glint card window plus any number of simultaneous side-by-side branch windows
+/// Coordinates the primary Vesper card window plus any number of simultaneous side-by-side branch windows
 /// with smooth non-overlapping horizontal reflow and squeezing.
 @MainActor
 final class CardWorkspaceManager {
@@ -23,10 +23,14 @@ final class CardWorkspaceManager {
             }
         }
     }
+    var companionHeadAnchorProvider: (() -> NSRect?)?
+    var onCompanionStreamingChanged: ((Bool) -> Void)?
+    var onCompanionSpeechDelta: ((String) -> Void)?
+    var onCardVisibilityChanged: ((Bool) -> Void)?
 
     init(
         settingsStore: SettingsStore = .shared,
-        sessionStore: any SessionStoreProtocol = InMemorySessionStore(capacity: 12)
+        sessionStore: any SessionStoreProtocol = LocalFileSessionStore(capacity: 30)
     ) {
         self.settingsStore = settingsStore
         self.sessionStore = sessionStore
@@ -62,7 +66,16 @@ final class CardWorkspaceManager {
     }
 
     func togglePrimaryFromHotkey() {
-        primaryController.startNewConversationFromHotkey()
+        let companionAnchor: NSRect?
+        if settingsStore.settings.companionEnabled,
+           settingsStore.settings.companionAnchorMode == .aboveCompanion,
+           let frame = companionHeadAnchorProvider?() {
+            companionAnchor = frame
+        } else {
+            companionAnchor = nil
+        }
+
+        primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
         if primaryController.isVisible {
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {
@@ -70,6 +83,21 @@ final class CardWorkspaceManager {
             }
         }
         syncSelectionMonitor()
+    }
+
+    func dismissAllCards() {
+        let visible = allControllers.filter { $0.isVisible }
+        guard !visible.isEmpty else { return }
+        for controller in visible {
+            controller.hide()
+        }
+        onCardVisibilityChanged?(false)
+        selectionService.stop()
+    }
+
+    func companionDidMove(to frame: NSRect) {
+        guard visibleOrderedControllers.count <= 1 else { return }
+        primaryController.followCompanionMove(companionFrame: frame)
     }
 
     func triggerOCRCapture() {
@@ -83,11 +111,18 @@ final class CardWorkspaceManager {
     }
 
     func triggerFullScreenCapture(for targetController: CardPanelController? = nil) {
+        // Persistent live-screen mode: toggle ON/OFF so every outgoing message attaches the current screen.
         let target = targetController
             ?? (lastActiveController?.isVisible == true ? lastActiveController : nil)
             ?? primaryController
-        guard !target.coordinator.isCapturingFullScreen else { return }
+        target.coordinator.toggleAutoScreenCapture()
+        if target.coordinator.isAutoScreenCaptureEnabled && !target.isVisible {
+            togglePrimaryFromHotkey()
+        }
+    }
 
+    private func captureScreenForOutgoingTurn(for target: CardPanelController) async -> ImageAttachment? {
+        guard !target.coordinator.isCapturingFullScreen else { return nil }
         let visibleBefore = allControllers.filter { $0.isVisible }
         let captureScreen = target.isVisible
             ? target.currentScreen
@@ -98,47 +133,31 @@ final class CardWorkspaceManager {
             controller.hideTemporarilyForCapture()
         }
 
-        Task { @MainActor [weak self] in
-            defer {
-                target.coordinator.isCapturingFullScreen = false
-            }
-            // Allow WindowServer to flush the hidden cards before capturing the screen.
-            try? await Task.sleep(for: .milliseconds(110))
-
-            let attachment: ImageAttachment?
-            do {
-                attachment = try await ScreenOCRService.shared.captureFullScreen(on: captureScreen)
-            } catch {
-                attachment = nil
-                target.coordinator.errorMessage = "全屏截图失败：\(error.localizedDescription)"
-            }
-
-            if visibleBefore.isEmpty {
-                target.show(near: NSEvent.mouseLocation, focusComposer: true)
-            } else {
-                for controller in visibleBefore where controller !== target {
-                    controller.restoreAfterCapture(focus: false)
-                }
-                if visibleBefore.contains(where: { $0 === target }) {
-                    target.restoreAfterCapture(focus: true)
-                } else {
-                    target.show(near: NSEvent.mouseLocation, focusComposer: true)
-                }
-            }
-
-            if let attachment {
-                target.coordinator.attachFullScreenImage(attachment)
-            } else if target.coordinator.errorMessage == nil {
-                target.coordinator.errorMessage = "未能捕获屏幕截图，请检查录屏权限。"
-            }
-
-            if let self {
-                if target.isVisible {
-                    self.ensureInRibbon(target.coordinator.windowID)
-                }
-                self.syncSelectionMonitor()
-            }
+        defer {
+            target.coordinator.isCapturingFullScreen = false
         }
+
+        // Allow WindowServer to flush hidden cards before capturing the screen underneath.
+        try? await Task.sleep(for: .milliseconds(95))
+
+        let attachment: ImageAttachment?
+        do {
+            attachment = try await ScreenOCRService.shared.captureFullScreen(on: captureScreen)
+        } catch {
+            attachment = nil
+            target.coordinator.errorMessage = "自动识屏失败：\(error.localizedDescription)"
+        }
+
+        for controller in visibleBefore where controller !== target {
+            controller.restoreAfterCapture(focus: false)
+        }
+        if visibleBefore.contains(where: { $0 === target }) {
+            target.restoreAfterCapture(focus: true)
+        }
+        if attachment == nil && target.coordinator.errorMessage == nil {
+            target.coordinator.errorMessage = "未能捕获当前屏幕，请检查录屏权限。"
+        }
+        return attachment
     }
 
     func updateAppearance(_ mode: AppearanceMode) {
@@ -322,10 +341,24 @@ final class CardWorkspaceManager {
             guard let self, let controller else { return }
             self.triggerFullScreenCapture(for: controller)
         }
+        controller.coordinator.onRequestCaptureScreenForSend = { [weak self, weak controller] in
+            guard let self, let controller else { return nil }
+            return await self.captureScreenForOutgoingTurn(for: controller)
+        }
+        controller.coordinator.onStreamingStateChanged = { [weak self] _ in
+            guard let self else { return }
+            let anyStreaming = self.allControllers.contains { $0.coordinator.isStreaming }
+            self.onCompanionStreamingChanged?(anyStreaming)
+        }
+        controller.coordinator.onAssistantDelta = { [weak self] delta in
+            self?.onCompanionSpeechDelta?(delta)
+        }
     }
 
     private func syncSelectionMonitor() {
-        if hasAnyVisibleCard {
+        let visible = hasAnyVisibleCard
+        onCardVisibilityChanged?(visible)
+        if visible {
             selectionService.start { [weak self] captured in
                 guard let self else { return }
                 let target: CardPanelController

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Reads selected text inside one of Glint's own floating panels strictly on `@MainActor`.
+/// Reads selected text inside one of Vesper's own floating panels strictly on `@MainActor`.
 /// Never touches `AXUIElement` from a background thread (which triggers SwiftUI/Textual
 /// `@MainActor` assertions on macOS 26/27).
 @MainActor
@@ -13,7 +13,7 @@ struct OwnWindowSelectionReader {
             return nil
         }
 
-        // Never capture text the user is selecting/editing inside Glint's own composer input.
+        // Never capture text the user is selecting/editing inside Vesper's own composer input.
         if responder is ComposerNSTextView {
             return nil
         }

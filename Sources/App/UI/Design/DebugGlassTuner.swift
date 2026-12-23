@@ -1,7 +1,7 @@
 #if DEBUG
 import AppKit
 import SwiftUI
-import GlintCore
+import VesperCore
 
 enum MockCardState: String, CaseIterable, Identifiable {
     case ready
@@ -44,7 +44,7 @@ final class DebugGlassTunerController {
             let view = DebugGlassTunerView(tuning: tuning, onSelectMock: onSelectMock)
             let hosting = NSHostingController(rootView: view)
             let w = NSWindow(contentViewController: hosting)
-            w.title = "Glint 玻璃实时调参器（Debug）"
+            w.title = "Vesper 玻璃实时调参器（Debug）"
             w.styleMask = [.titled, .closable, .utilityWindow]
             w.level = .floating
             w.isReleasedWhenClosed = false

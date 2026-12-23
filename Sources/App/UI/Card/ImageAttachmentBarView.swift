@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import GlintCore
+import VesperCore
 
 struct ImageAttachmentBarView: View {
     let attachment: ImageAttachment
@@ -52,7 +52,7 @@ struct ImageAttachmentBarView: View {
                     } else {
                         Image(systemName: "text.viewfinder")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(GlassTokens.copyMint)
+                            .foregroundStyle(GlassTokens.softLilac)
                     }
                     Text("识字")
                         .font(.system(size: 11, weight: .medium))
@@ -61,11 +61,11 @@ struct ImageAttachmentBarView: View {
                 .padding(.horizontal, 8)
                 .frame(height: 24)
                 .background(
-                    GlassTokens.copyMint.opacity(colorScheme == .dark ? 0.16 : 0.11),
+                    GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.18 : 0.12),
                     in: Capsule()
                 )
                 .overlay {
-                    Capsule().strokeBorder(GlassTokens.copyMint.opacity(0.35), lineWidth: 0.6)
+                    Capsule().strokeBorder(GlassTokens.softLilac.opacity(0.38), lineWidth: 0.6)
                 }
             }
             .buttonStyle(.plain)

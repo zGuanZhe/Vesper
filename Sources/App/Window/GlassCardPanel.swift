@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import GlintCore
+import VesperCore
 
 final class GlassCardPanel: NSPanel {
     let materialView = NSVisualEffectView()

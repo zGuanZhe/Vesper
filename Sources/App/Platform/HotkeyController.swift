@@ -2,7 +2,8 @@ import Foundation
 import KeyboardShortcuts
 
 extension KeyboardShortcuts.Name {
-    static let openGlint = Self("openGlint", initial: .init(.a, modifiers: .option))
+    static let openVesper = Self("openVesper", initial: .init(.a, modifiers: .option))
+    static let dismissAllCards = Self("dismissAllCards", initial: .init(.d, modifiers: .option))
     static let captureOCR = Self("captureOCR", initial: .init(.s, modifiers: .option))
     static let captureFullScreen = Self("captureFullScreen")
     #if DEBUG
@@ -12,7 +13,8 @@ extension KeyboardShortcuts.Name {
 
 @MainActor
 final class HotkeyController {
-    var onOpenGlint: (() -> Void)?
+    var onOpenVesper: (() -> Void)?
+    var onDismissAllCards: (() -> Void)?
     var onCaptureOCR: (() -> Void)?
     var onCaptureFullScreen: (() -> Void)?
     #if DEBUG
@@ -20,9 +22,14 @@ final class HotkeyController {
     #endif
 
     func register() {
-        KeyboardShortcuts.onKeyDown(for: .openGlint) { [weak self] in
+        KeyboardShortcuts.onKeyDown(for: .openVesper) { [weak self] in
             Task { @MainActor in
-                self?.onOpenGlint?()
+                self?.onOpenVesper?()
+            }
+        }
+        KeyboardShortcuts.onKeyDown(for: .dismissAllCards) { [weak self] in
+            Task { @MainActor in
+                self?.onDismissAllCards?()
             }
         }
         KeyboardShortcuts.onKeyUp(for: .captureOCR) { [weak self] in

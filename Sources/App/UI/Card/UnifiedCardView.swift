@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import SwiftUI
-import GlintCore
+import VesperCore
 
 struct UnifiedCardView: View {
     @Bindable var coordinator: CardSessionCoordinator
@@ -12,6 +12,8 @@ struct UnifiedCardView: View {
 
     @Namespace private var glassNS
     @State private var composerHeight: CGFloat = IMEComposerTextView.minHeight
+    @State private var showHistoryPopover = false
+    @State private var dismissedAccessibilityHint = false
     @Environment(\.colorScheme) private var colorScheme
     private var tuning = GlassTuningConfig.shared
 
@@ -54,7 +56,7 @@ struct UnifiedCardView: View {
                     if coordinator.context != nil {
                         actionPillBar
                             .transition(.opacity.combined(with: .move(edge: .top)))
-                    } else if coordinator.pendingImage == nil {
+                    } else if coordinator.pendingImage == nil && !coordinator.isAutoScreenCaptureEnabled {
                         readyHintBar
                             .transition(.opacity)
                     }
@@ -63,6 +65,7 @@ struct UnifiedCardView: View {
                 if !coordinator.messages.isEmpty {
                     ConversationFeedView(
                         messages: coordinator.messages,
+                        assistantDisplayName: coordinator.assistantDisplayName,
                         copiedFeedbackID: coordinator.copiedFeedbackID,
                         onCopyMessage: { msg in
                             coordinator.copyToPasteboard(msg.displayText, feedbackKey: msg.id.uuidString)
@@ -78,7 +81,7 @@ struct UnifiedCardView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle.fill")
                             .font(.system(size: 11))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(GlassTokens.orchidGlow)
                         Text(error)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -87,7 +90,7 @@ struct UnifiedCardView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(GlassTokens.stopPlum.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
                 if let pendingImage = coordinator.pendingImage {
@@ -107,6 +110,9 @@ struct UnifiedCardView: View {
                         }
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
+                } else if coordinator.isAutoScreenCaptureEnabled {
+                    autoScreenStatusBar
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
                 }
 
                 if let subSelection = coordinator.subSelection {
@@ -158,6 +164,7 @@ struct UnifiedCardView: View {
             .animation(GlassTokens.morphSpring, value: coordinator.context?.id)
             .animation(GlassTokens.chipSpring, value: coordinator.subSelection?.id)
             .animation(GlassTokens.chipSpring, value: coordinator.pendingImage?.id)
+            .animation(GlassTokens.chipSpring, value: coordinator.isAutoScreenCaptureEnabled)
             .animation(GlassTokens.morphSpring, value: coordinator.isContextExpanded)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -167,8 +174,8 @@ struct UnifiedCardView: View {
                 RoundedRectangle(cornerRadius: CGFloat(tuning.cornerRadius), style: .continuous)
                     .fill(
                         colorScheme == .dark
-                            ? Color(red: 0.05, green: 0.06, blue: 0.09).opacity(tuning.scrimAlpha)
-                            : Color.white.opacity(tuning.scrimAlpha)
+                            ? Color(red: 0.08, green: 0.06, blue: 0.14).opacity(tuning.scrimAlpha)
+                            : Color(red: 0.97, green: 0.95, blue: 1.0).opacity(tuning.scrimAlpha)
                     )
                 GeometryReader { geo in
                     Color.clear
@@ -189,19 +196,19 @@ struct UnifiedCardView: View {
         }
     }
 
-    // MARK: - Subviews
+    // MARK: - Header (Purple Chat Box Bar + Model Switcher + History)
 
     private var headerBar: some View {
         ZStack {
             WindowDragArea()
 
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if let branch = coordinator.branchMetadata {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.triangle.branch")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(GlassTokens.branchViolet)
+                                .foregroundStyle(GlassTokens.softLilac)
                             Text(branch.badgeTitle)
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.primary)
@@ -209,11 +216,11 @@ struct UnifiedCardView: View {
                         .padding(.horizontal, 7.5)
                         .padding(.vertical, 2.5)
                         .background(
-                            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                            GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.28 : 0.16),
                             in: Capsule()
                         )
                         .overlay {
-                            Capsule().strokeBorder(GlassTokens.branchViolet.opacity(0.38), lineWidth: 0.55)
+                            Capsule().strokeBorder(GlassTokens.softLilac.opacity(0.40), lineWidth: 0.55)
                         }
 
                         if let label = branch.anchorLabel, !label.isEmpty {
@@ -222,41 +229,70 @@ struct UnifiedCardView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                        } else {
-                            Text(coordinator.activeModelDisplay)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
                         }
                     } else {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(GlassTokens.primaryBlue)
-                        Text("Glint")
-                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GlassTokens.primaryPurple)
+                        Text(coordinator.assistantDisplayName)
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text(coordinator.activeModelDisplay)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                     }
                 }
                 .allowsHitTesting(false)
 
-                Spacer(minLength: 8)
+                if coordinator.branchMetadata == nil {
+                    modelQuickSwitcher
+                }
+
+                Spacer(minLength: 4)
 
                 GlassEffectContainer(spacing: 4) {
                     HStack(spacing: 4) {
-                        if coordinator.hasPreviousSessionToRestore {
+                        if !coordinator.recentSessions.isEmpty && !coordinator.isBranchWindow {
                             GlassHeaderIconButton(
-                                systemImage: "arrow.uturn.backward",
-                                helpText: "恢复上次对话（⌘Z）"
+                                systemImage: "clock.arrow.circlepath",
+                                helpText: "会话管理（搜索 / 恢复 / 置顶 / 导出）",
+                                isActive: showHistoryPopover,
+                                tintColor: GlassTokens.primaryPurple
                             ) {
-                                withAnimation(GlassTokens.morphSpring) {
-                                    coordinator.restoreLatestSession()
-                                }
+                                showHistoryPopover.toggle()
+                            }
+                            .popover(isPresented: $showHistoryPopover, arrowEdge: .top) {
+                                SessionHistoryPopoverView(
+                                    sessions: coordinator.recentSessions,
+                                    activeSessionID: coordinator.sessionID,
+                                    copiedFeedbackID: coordinator.copiedFeedbackID,
+                                    onSelect: { session in
+                                        showHistoryPopover = false
+                                        withAnimation(GlassTokens.morphSpring) {
+                                            coordinator.loadSession(session)
+                                        }
+                                    },
+                                    onTogglePin: { session in
+                                        coordinator.togglePinSession(session)
+                                    },
+                                    onExportMarkdown: { session in
+                                        coordinator.copySessionMarkdown(session)
+                                    },
+                                    onDelete: { id in
+                                        coordinator.deleteSession(id: id)
+                                    },
+                                    onClearUnpinned: {
+                                        coordinator.clearUnpinnedSessions()
+                                    }
+                                )
+                            }
+                        }
+
+                        if !coordinator.messages.isEmpty {
+                            GlassHeaderIconButton(
+                                systemImage: coordinator.copiedFeedbackID == "header.export" ? "checkmark" : "square.and.arrow.up",
+                                helpText: "复制当前对话为 Markdown",
+                                isActive: coordinator.copiedFeedbackID == "header.export",
+                                tintColor: GlassTokens.softLilac
+                            ) {
+                                coordinator.exportCurrentSessionMarkdown()
                             }
                         }
 
@@ -274,7 +310,8 @@ struct UnifiedCardView: View {
                         GlassHeaderIconButton(
                             systemImage: coordinator.isPinned ? "pin.fill" : "pin",
                             helpText: "置顶保持（⌘P）",
-                            isActive: coordinator.isPinned
+                            isActive: coordinator.isPinned,
+                            tintColor: GlassTokens.orchidGlow
                         ) {
                             coordinator.togglePin()
                         }
@@ -298,10 +335,81 @@ struct UnifiedCardView: View {
         .frame(height: GlassTokens.headerHeight)
     }
 
+    private var modelQuickSwitcher: some View {
+        Menu {
+            Section("对话引擎") {
+                ForEach(ChatBackendKind.allCases) { kind in
+                    Button {
+                        coordinator.switchBackend(kind)
+                    } label: {
+                        if coordinator.sessionBackend == kind {
+                            Label(kind.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(kind.displayName)
+                        }
+                    }
+                }
+            }
+
+            Section(coordinator.sessionBackend == .antigravity ? "Antigravity 模型" : "网关模型") {
+                ForEach(coordinator.quickSwitchModels, id: \.self) { modelID in
+                    Button {
+                        coordinator.selectModel(modelID)
+                    } label: {
+                        if modelID == coordinator.activeModelDisplay {
+                            Label(modelID, systemImage: "checkmark")
+                        } else {
+                            Text(modelID)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if coordinator.sessionBackend == .antigravity {
+                    Circle()
+                        .fill(GlassTokens.primaryPurple)
+                        .frame(width: 5, height: 5)
+                }
+                Text(coordinator.activeModelDisplay)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(GlassTokens.softLilac.opacity(0.85))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(
+                GlassTokens.primaryPurple.opacity(
+                    coordinator.sessionBackend == .antigravity
+                        ? (colorScheme == .dark ? 0.24 : 0.16)
+                        : (colorScheme == .dark ? 0.14 : 0.10)
+                ),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    GlassTokens.softLilac.opacity(coordinator.sessionBackend == .antigravity ? 0.45 : 0.24),
+                    lineWidth: 0.55
+                )
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("切换对话引擎（极速网关 / Antigravity）与模型")
+    }
+
+    // MARK: - Status & Hints
+
     private var ocrLoadingState: some View {
         HStack(spacing: 9) {
             ProgressView()
                 .controlSize(.small)
+                .tint(GlassTokens.primaryPurple)
             Text("正在识别屏幕文字…")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -314,62 +422,94 @@ struct UnifiedCardView: View {
             in: RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
         )
         .overlay {
-            if tuning.controlBorderAlpha > 0.001 {
-                RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.65), lineWidth: 0.55)
+            RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
+                .strokeBorder(GlassTokens.softLilac.opacity(0.24), lineWidth: 0.55)
+        }
+    }
+
+    private var autoScreenStatusBar: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "camera.viewfinder")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(GlassTokens.primaryPurple)
+            Text("自动识屏已开启 · 发送时自动附带当前画面")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(coordinator.activeVisionModelDisplay)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(GlassTokens.softLilac)
+                .lineLimit(1)
+            Button {
+                withAnimation(GlassTokens.chipSpring) {
+                    coordinator.toggleAutoScreenCapture()
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .background(GlassTokens.primaryPurple.opacity(0.16), in: Circle())
             }
+            .buttonStyle(.plain)
+            .help("关闭自动识屏（⌘I）")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.18 : 0.11),
+            in: RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
+                .strokeBorder(GlassTokens.softLilac.opacity(0.36), lineWidth: 0.6)
         }
     }
 
     private var readyHintBar: some View {
         let trusted = AXIsProcessTrusted()
         return Group {
-            if !trusted {
-                Button {
-                    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-                    AXIsProcessTrustedWithOptions(options)
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                        NSWorkspace.shared.open(url)
+            if !trusted && !dismissedAccessibilityHint {
+                HStack(spacing: 6) {
+                    Button {
+                        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                        AXIsProcessTrustedWithOptions(options)
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "hand.raised.app.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(GlassTokens.softLilac)
+                            Text("授予辅助功能权限可自动捕获划词 · 去授权")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(GlassTokens.pinAmber)
-                        Text("未获辅助功能权限，无法自动捕获外部划词 · 点此去授权")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(GlassTokens.chipSpring) {
+                            dismissedAccessibilityHint = true
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 16, height: 16)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(GlassTokens.pinAmber.opacity(colorScheme == .dark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
-                            .strokeBorder(GlassTokens.pinAmber.opacity(0.42), lineWidth: 0.65)
-                    }
-                }
-                .buttonStyle(.plain)
-            } else {
-                HStack(spacing: 7) {
-                    Image(systemName: "hand.point.up.left")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                    Text("直接提问，或去其他应用划词自动附着 · ⌥S 截图识字")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background {
+                .padding(.vertical, 6)
+                .background(GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous))
+                .overlay {
                     RoundedRectangle(cornerRadius: GlassTokens.chipCornerRadius, style: .continuous)
-                        .strokeBorder(
-                            Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10),
-                            style: StrokeStyle(lineWidth: 0.8, dash: [4, 3])
-                        )
+                        .strokeBorder(GlassTokens.softLilac.opacity(0.28), lineWidth: 0.55)
                 }
             }
         }
@@ -404,22 +544,28 @@ struct UnifiedCardView: View {
         }
     }
 
+    // MARK: - Composer Bar (Persistent Live-Screen Toggle + Purple Chat Input)
+
     private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+        let screenActive = coordinator.isAutoScreenCaptureEnabled || coordinator.pendingImage != nil
+        return HStack(alignment: .bottom, spacing: 6) {
             Button {
-                coordinator.onRequestCaptureFullScreen?()
+                withAnimation(GlassTokens.chipSpring) {
+                    coordinator.toggleAutoScreenCapture()
+                }
             } label: {
                 Group {
                     if coordinator.isCapturingFullScreen {
                         ProgressView()
                             .controlSize(.mini)
+                            .tint(GlassTokens.softLilac)
                     } else {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.system(size: 12, weight: .semibold))
+                        Image(systemName: screenActive ? "camera.viewfinder" : "viewfinder")
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(
-                                coordinator.pendingImage != nil
-                                    ? GlassTokens.copyMint
-                                    : Color.primary.opacity(0.72)
+                                screenActive
+                                    ? Color.white
+                                    : GlassTokens.softLilac.opacity(0.85)
                             )
                     }
                 }
@@ -429,21 +575,21 @@ struct UnifiedCardView: View {
             .buttonStyle(.plain)
             .disabled(coordinator.isCapturingFullScreen)
             .background(
-                coordinator.pendingImage != nil
-                    ? GlassTokens.copyMint.opacity(colorScheme == .dark ? 0.22 : 0.14)
-                    : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
+                screenActive
+                    ? GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.68 : 0.85)
+                    : GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.14 : 0.09),
                 in: Circle()
             )
             .overlay {
                 Circle().strokeBorder(
-                    coordinator.pendingImage != nil
-                        ? GlassTokens.copyMint.opacity(0.45)
-                        : Color.primary.opacity(tuning.controlBorderAlpha * 0.7),
-                    lineWidth: 0.6
+                    screenActive
+                        ? GlassTokens.softLilac.opacity(0.75)
+                        : GlassTokens.softLilac.opacity(0.28),
+                    lineWidth: 0.65
                 )
             }
             .padding(.bottom, 2)
-            .help("附加当前整个屏幕截图（⌘I）")
+            .help(screenActive ? "自动识屏已开启（点击关闭 · ⌘I）" : "开启自动识屏：发送消息默认附加当前屏幕截图（⌘I）")
 
             IMEComposerTextView(
                 text: $coordinator.composerText,
@@ -466,19 +612,17 @@ struct UnifiedCardView: View {
             .padding(.trailing, 6)
             .padding(.vertical, 6)
             .background(
-                colorScheme == .dark ? Color.black.opacity(tuning.wellAlpha) : Color.white.opacity(tuning.wellAlpha),
+                colorScheme == .dark
+                    ? Color(red: 0.11, green: 0.08, blue: 0.18).opacity(0.65)
+                    : Color.white.opacity(0.72),
                 in: RoundedRectangle(cornerRadius: 17, style: .continuous)
             )
             .overlay {
-                if tuning.controlBorderAlpha > 0.001 {
-                    RoundedRectangle(cornerRadius: 17, style: .continuous)
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(tuning.controlBorderAlpha * 0.85)
-                                : Color.black.opacity(tuning.controlBorderAlpha * 0.6),
-                            lineWidth: 0.6
-                        )
-                }
+                RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    .strokeBorder(
+                        GlassTokens.softLilac.opacity(colorScheme == .dark ? 0.28 : 0.34),
+                        lineWidth: 0.65
+                    )
             }
 
             composerActionCluster
@@ -496,7 +640,7 @@ struct UnifiedCardView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(GlassTokens.softLilac)
                     Text("继承父对话 · \(branch.inheritedTurnCount) 轮上下文")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -508,13 +652,11 @@ struct UnifiedCardView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 26)
                 .background(
-                    colorScheme == .dark ? Color.black.opacity(tuning.wellAlpha * 0.85) : Color.white.opacity(tuning.wellAlpha),
+                    GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.12 : 0.08),
                     in: Capsule()
                 )
                 .overlay {
-                    if tuning.controlBorderAlpha > 0.001 {
-                        Capsule().strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.65), lineWidth: 0.55)
-                    }
+                    Capsule().strokeBorder(GlassTokens.softLilac.opacity(0.24), lineWidth: 0.55)
                 }
             }
             .buttonStyle(.plain)
@@ -526,7 +668,7 @@ struct UnifiedCardView: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(msg.role == .user ? "问" : "答")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(GlassTokens.softLilac)
                                     .frame(width: 16, alignment: .leading)
                                 Text(msg.displayText)
                                     .font(.system(size: 11.5))
@@ -540,14 +682,12 @@ struct UnifiedCardView: View {
                 }
                 .frame(maxHeight: 130)
                 .background(
-                    colorScheme == .dark ? Color.black.opacity(tuning.wellAlpha) : Color.white.opacity(tuning.wellAlpha),
+                    GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.10 : 0.06),
                     in: RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
                 )
                 .overlay {
-                    if tuning.controlBorderAlpha > 0.001 {
-                        RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.55), lineWidth: 0.55)
-                    }
+                    RoundedRectangle(cornerRadius: GlassTokens.innerCornerRadius, style: .continuous)
+                        .strokeBorder(GlassTokens.softLilac.opacity(0.24), lineWidth: 0.55)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
@@ -561,7 +701,7 @@ struct UnifiedCardView: View {
                 if coordinator.showBranchButton {
                     let canBranch = coordinator.canTriggerBranch
                     let branchFill: Color = canBranch
-                        ? GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.34 : 0.22)
+                        ? GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.36 : 0.24)
                         : GlassTokens.branchViolet.opacity(colorScheme == .dark ? 0.10 : 0.06)
 
                     let branchBtn = Button {
@@ -596,7 +736,7 @@ struct UnifiedCardView: View {
                         branchBtn
                             .overlay {
                                 Circle().strokeBorder(
-                                    GlassTokens.branchViolet.opacity(canBranch ? (colorScheme == .dark ? 0.62 : 0.45) : 0.22),
+                                    GlassTokens.softLilac.opacity(canBranch ? (colorScheme == .dark ? 0.55 : 0.42) : 0.20),
                                     lineWidth: 0.65
                                 )
                             }
@@ -617,23 +757,23 @@ struct UnifiedCardView: View {
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
-                    .background(Color.red.opacity(0.80), in: Circle())
+                    .background(GlassTokens.stopPlum.opacity(0.86), in: Circle())
                     .help("停止生成（Esc）")
 
                     if tuning.useInnerGlassButtons {
                         stopBtn
-                            .glassEffect(.clear.tint(Color.red.opacity(0.65)).interactive(), in: .circle)
+                            .glassEffect(.clear.tint(GlassTokens.stopPlum.opacity(0.65)).interactive(), in: .circle)
                             .glassEffectID("composer.action", in: glassNS)
                     } else {
                         stopBtn
                             .overlay {
-                                Circle().strokeBorder(Color.red.opacity(0.65), lineWidth: 0.65)
+                                Circle().strokeBorder(GlassTokens.softLilac.opacity(0.60), lineWidth: 0.65)
                             }
                     }
                 } else {
                     let canSend = coordinator.canSendInCurrent
-                    let activeFill: Color = GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.62 : 0.88)
-                    let idleFill: Color = GlassTokens.primaryBlue.opacity(colorScheme == .dark ? 0.14 : 0.10)
+                    let activeFill: Color = GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.72 : 0.88)
+                    let idleFill: Color = GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.16 : 0.11)
 
                     let sendBtn = Button {
                         withAnimation(GlassTokens.morphSpring) {
@@ -642,19 +782,19 @@ struct UnifiedCardView: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(canSend ? Color.white : GlassTokens.primaryBlue.opacity(0.55))
+                            .foregroundStyle(canSend ? Color.white : GlassTokens.softLilac.opacity(0.60))
                             .frame(width: 28, height: 28)
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
                     .background(canSend ? activeFill : idleFill, in: Circle())
-                    .help("在当前对话继续发送（↵）")
+                    .help("发送消息（↵）")
 
                     if tuning.useInnerGlassButtons {
                         sendBtn
                             .glassEffect(
-                                canSend ? .clear.tint(GlassTokens.primaryBlue.opacity(0.65)).interactive() : .clear,
+                                canSend ? .clear.tint(GlassTokens.primaryPurple.opacity(0.65)).interactive() : .clear,
                                 in: .circle
                             )
                             .glassEffectID("composer.action", in: glassNS)
@@ -662,7 +802,7 @@ struct UnifiedCardView: View {
                         sendBtn
                             .overlay {
                                 Circle().strokeBorder(
-                                    GlassTokens.primaryBlue.opacity(canSend ? 0.72 : 0.26),
+                                    GlassTokens.softLilac.opacity(canSend ? 0.72 : 0.26),
                                     lineWidth: 0.65
                                 )
                             }
@@ -673,6 +813,9 @@ struct UnifiedCardView: View {
     }
 
     private var composerPlaceholder: String {
+        if coordinator.isAutoScreenCaptureEnabled {
+            return "自动识屏已开，直接发消息将附带当前画面…"
+        }
         if coordinator.pendingImage != nil {
             return "针对屏幕截图提问，回车默认分析画面…"
         }
@@ -680,11 +823,16 @@ struct UnifiedCardView: View {
             return "针对选中片段追问…"
         }
         if !coordinator.messages.isEmpty {
-            return "继续追问…"
+            return "继续和 \(coordinator.assistantDisplayName) 聊…"
         }
         if coordinator.context != nil {
             return "针对这段内容提问，或点上方按钮…"
         }
-        return "问任何问题…"
+        if coordinator.sessionBackend == .antigravity {
+            return coordinator.externalSessionID != nil
+                ? "继续当前 Antigravity 会话（--resume）…"
+                : "直接和 Antigravity 真身聊（含记忆与工具）…"
+        }
+        return "和 \(coordinator.assistantDisplayName) 说点什么…"
     }
 }

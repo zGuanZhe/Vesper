@@ -16,6 +16,20 @@ public enum AppearanceMode: String, CaseIterable, Sendable, Codable, Identifiabl
     }
 }
 
+public enum CompanionAnchorMode: String, CaseIterable, Sendable, Codable, Identifiable {
+    case aboveCompanion
+    case nearCursor
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .aboveCompanion: return "角色头顶"
+        case .nearCursor: return "跟随鼠标"
+        }
+    }
+}
+
 public struct AppSettings: Sendable, Codable, Equatable {
     public var baseURL: String
     public var defaultModel: String
@@ -28,9 +42,26 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var restoreLastSessionOnReopen: Bool
     public var launchAtLogin: Bool
     public var streamTimeoutSeconds: Double
+    public var companionEnabled: Bool
+    public var companionAnchorMode: CompanionAnchorMode
+    public var companionScale: Double
+    public var companionVerticalOffset: Double
+    public var companionHeadFollowStrength: Double
+    public var companionPersonaEnabled: Bool
+    public var companionPositionX: Double?
+    public var companionPositionY: Double?
+    public var companionModelDirectory: String
+    public var autoAttachScreenOnSend: Bool
+    public var chatBackend: ChatBackendKind
+    public var antigravityBinaryPath: String
+    public var antigravityModel: String
+    public var antigravityMode: String
+    public var antigravityWorkingDirectory: String
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
     public static let defaultModelID = "deepseek-v4.1-flash"
+    public static let defaultAntigravityBinary = "/opt/homebrew/bin/agy"
+    public static let defaultAntigravityModel = "Gemini Neon (Medium)"
 
     public init(
         baseURL: String = AppSettings.defaultBaseURL,
@@ -43,7 +74,22 @@ public struct AppSettings: Sendable, Codable, Equatable {
         autoCaptureSelectionWhileOpen: Bool = true,
         restoreLastSessionOnReopen: Bool = true,
         launchAtLogin: Bool = false,
-        streamTimeoutSeconds: Double = 60
+        streamTimeoutSeconds: Double = 60,
+        companionEnabled: Bool = true,
+        companionAnchorMode: CompanionAnchorMode = .aboveCompanion,
+        companionScale: Double = 1.0,
+        companionVerticalOffset: Double = 0.14,
+        companionHeadFollowStrength: Double = 0.65,
+        companionPersonaEnabled: Bool = true,
+        companionPositionX: Double? = nil,
+        companionPositionY: Double? = nil,
+        companionModelDirectory: String = "",
+        autoAttachScreenOnSend: Bool = false,
+        chatBackend: ChatBackendKind = .openAICompatible,
+        antigravityBinaryPath: String = AppSettings.defaultAntigravityBinary,
+        antigravityModel: String = AppSettings.defaultAntigravityModel,
+        antigravityMode: String = "auto",
+        antigravityWorkingDirectory: String = ""
     ) {
         self.baseURL = baseURL
         self.defaultModel = defaultModel
@@ -56,6 +102,51 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.restoreLastSessionOnReopen = restoreLastSessionOnReopen
         self.launchAtLogin = launchAtLogin
         self.streamTimeoutSeconds = streamTimeoutSeconds
+        self.companionEnabled = companionEnabled
+        self.companionAnchorMode = companionAnchorMode
+        self.companionScale = companionScale
+        self.companionVerticalOffset = companionVerticalOffset
+        self.companionHeadFollowStrength = companionHeadFollowStrength
+        self.companionPersonaEnabled = companionPersonaEnabled
+        self.companionPositionX = companionPositionX
+        self.companionPositionY = companionPositionY
+        self.companionModelDirectory = companionModelDirectory
+        self.autoAttachScreenOnSend = autoAttachScreenOnSend
+        self.chatBackend = chatBackend
+        self.antigravityBinaryPath = antigravityBinaryPath
+        self.antigravityModel = antigravityModel
+        self.antigravityMode = antigravityMode
+        self.antigravityWorkingDirectory = antigravityWorkingDirectory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? Self.defaultBaseURL
+        self.defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? Self.defaultModelID
+        self.visionModelOverride = try c.decodeIfPresent(String.self, forKey: .visionModelOverride) ?? ""
+        self.systemPromptOverride = try c.decodeIfPresent(String.self, forKey: .systemPromptOverride) ?? ""
+        self.preferredTranslationLanguage = try c.decodeIfPresent(String.self, forKey: .preferredTranslationLanguage) ?? "简体中文"
+        self.pinnedByDefault = try c.decodeIfPresent(Bool.self, forKey: .pinnedByDefault) ?? false
+        self.appearance = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearance) ?? .system
+        self.autoCaptureSelectionWhileOpen = try c.decodeIfPresent(Bool.self, forKey: .autoCaptureSelectionWhileOpen) ?? true
+        self.restoreLastSessionOnReopen = try c.decodeIfPresent(Bool.self, forKey: .restoreLastSessionOnReopen) ?? true
+        self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        self.streamTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .streamTimeoutSeconds) ?? 60
+        self.companionEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionEnabled) ?? true
+        self.companionAnchorMode = try c.decodeIfPresent(CompanionAnchorMode.self, forKey: .companionAnchorMode) ?? .aboveCompanion
+        self.companionScale = try c.decodeIfPresent(Double.self, forKey: .companionScale) ?? 1.0
+        self.companionVerticalOffset = try c.decodeIfPresent(Double.self, forKey: .companionVerticalOffset) ?? 0.14
+        self.companionHeadFollowStrength = try c.decodeIfPresent(Double.self, forKey: .companionHeadFollowStrength) ?? 0.65
+        self.companionPersonaEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionPersonaEnabled) ?? true
+        self.companionPositionX = try c.decodeIfPresent(Double.self, forKey: .companionPositionX)
+        self.companionPositionY = try c.decodeIfPresent(Double.self, forKey: .companionPositionY)
+        self.companionModelDirectory = try c.decodeIfPresent(String.self, forKey: .companionModelDirectory) ?? ""
+        self.autoAttachScreenOnSend = try c.decodeIfPresent(Bool.self, forKey: .autoAttachScreenOnSend) ?? false
+        self.chatBackend = try c.decodeIfPresent(ChatBackendKind.self, forKey: .chatBackend) ?? .openAICompatible
+        self.antigravityBinaryPath = try c.decodeIfPresent(String.self, forKey: .antigravityBinaryPath) ?? Self.defaultAntigravityBinary
+        self.antigravityModel = try c.decodeIfPresent(String.self, forKey: .antigravityModel) ?? Self.defaultAntigravityModel
+        self.antigravityMode = try c.decodeIfPresent(String.self, forKey: .antigravityMode) ?? "auto"
+        self.antigravityWorkingDirectory = try c.decodeIfPresent(String.self, forKey: .antigravityWorkingDirectory) ?? ""
     }
 
     public func effectiveModel(forVision: Bool) -> String {

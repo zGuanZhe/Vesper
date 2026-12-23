@@ -1,5 +1,5 @@
 import SwiftUI
-import GlintCore
+import VesperCore
 
 struct SubSelectionBarView: View {
     let subSelection: SubSelection
@@ -17,7 +17,7 @@ struct SubSelectionBarView: View {
         let chip = HStack(spacing: 5) {
             Image(systemName: "text.quote")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(tuning.prominentSolidFill ? Color.accentColor : .secondary)
+                .foregroundStyle(GlassTokens.softLilac)
             Text(snippetPreview)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.primary)
@@ -36,9 +36,7 @@ struct SubSelectionBarView: View {
         .padding(.trailing, 5)
         .frame(height: 26)
         .background(
-            tuning.prominentSolidFill
-                ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16)
-                : (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)),
+            GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.20 : 0.12),
             in: Capsule()
         )
         .overlay {

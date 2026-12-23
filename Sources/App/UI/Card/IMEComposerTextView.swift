@@ -91,7 +91,7 @@ struct IMEComposerTextView: NSViewRepresentable {
 
         func installFocusObserver() {
             focusObserver = NotificationCenter.default.addObserver(
-                forName: .glintFocusComposer,
+                forName: .vesperFocusComposer,
                 object: nil,
                 queue: .main
             ) { [weak self] notification in

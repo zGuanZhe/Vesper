@@ -28,6 +28,10 @@ public actor InMemorySessionStore: SessionStoreProtocol {
         sessions.first
     }
 
+    public func delete(id: UUID) async {
+        sessions.removeAll { $0.id == id }
+    }
+
     public func clear() async {
         sessions.removeAll()
     }

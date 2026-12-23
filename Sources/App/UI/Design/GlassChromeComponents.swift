@@ -28,19 +28,19 @@ struct LiquidGlassRim<S: InsettableShape>: View {
                 LinearGradient(
                     colors: colorScheme == .dark
                         ? [
-                            Color.white.opacity(0.42),
-                            Color.white.opacity(0.14),
-                            Color.white.opacity(0.24)
+                            Color(red: 0.86, green: 0.76, blue: 1.0).opacity(0.46),
+                            Color(red: 0.68, green: 0.52, blue: 1.0).opacity(0.16),
+                            Color(red: 0.80, green: 0.68, blue: 1.0).opacity(0.28)
                         ]
                         : [
-                            Color.white.opacity(0.82),
-                            Color.white.opacity(0.28),
-                            Color.white.opacity(0.48)
+                            Color(red: 0.95, green: 0.90, blue: 1.0).opacity(0.90),
+                            Color(red: 0.66, green: 0.48, blue: 0.98).opacity(0.26),
+                            Color(red: 0.82, green: 0.70, blue: 1.0).opacity(0.50)
                         ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 0.8
+                lineWidth: 0.85
             )
             .allowsHitTesting(false)
     }
@@ -105,7 +105,7 @@ struct GlassHeaderIconButton: View {
     }
 
     private var activeTint: Color {
-        tintColor ?? GlassTokens.pinAmber
+        tintColor ?? GlassTokens.orchidGlow
     }
 
     private var glassStyle: Glass {
@@ -193,7 +193,7 @@ struct GlassActionCapsuleButton: View {
 
     private var glassStyle: Glass {
         if isSuccess {
-            return .clear.tint(Color.green.opacity(0.50)).interactive()
+            return .clear.tint(GlassTokens.softLilac.opacity(0.55)).interactive()
         }
         switch tone {
         case .primaryBlue, .explainViolet:
@@ -205,7 +205,7 @@ struct GlassActionCapsuleButton: View {
 
     private var backgroundFill: Color {
         if isSuccess {
-            return Color.green.opacity(colorScheme == .dark ? 0.34 : 0.72)
+            return GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.42 : 0.78)
         }
         switch tone {
         case .primaryBlue:
@@ -226,7 +226,7 @@ struct GlassActionCapsuleButton: View {
 
     private var borderColor: Color {
         if isSuccess {
-            return Color.green.opacity(0.55)
+            return GlassTokens.softLilac.opacity(0.60)
         }
         switch tone {
         case .primaryBlue, .explainViolet:
@@ -266,7 +266,7 @@ struct BreathingDotsView: View {
         HStack(spacing: 4) {
             ForEach(0..<3, id: \.self) { idx in
                 Circle()
-                    .fill(Color.secondary)
+                    .fill(GlassTokens.softLilac)
                     .frame(width: 5, height: 5)
                     .opacity(activeIndex == idx ? 0.95 : 0.28)
                     .scaleEffect(activeIndex == idx ? 1.15 : 0.9)

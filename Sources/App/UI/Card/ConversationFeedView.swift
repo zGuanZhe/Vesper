@@ -1,10 +1,11 @@
 import AppKit
 import SwiftUI
-import GlintCore
+import VesperCore
 import Textual
 
 struct ConversationFeedView: View {
     let messages: [ConversationMessage]
+    let assistantDisplayName: String
     let copiedFeedbackID: String?
     let onCopyMessage: (ConversationMessage) -> Void
     let onRetry: () -> Void
@@ -17,7 +18,7 @@ struct ConversationFeedView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: measuredContentHeight > GlassTokens.maxConversationHeight) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(messages) { message in
                         messageRow(message)
                             .id(message.id)
@@ -100,10 +101,10 @@ struct ConversationFeedView: View {
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(maxWidth: 168, maxHeight: 108)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(GlassTokens.softLilac.opacity(0.35), lineWidth: 0.65)
                             }
                     }
                 }
@@ -112,6 +113,7 @@ struct ConversationFeedView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "text.quote")
                             .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(GlassTokens.softLilac)
                         Text(quote.replacingOccurrences(of: "\n", with: " "))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -120,7 +122,7 @@ struct ConversationFeedView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
+                    .background(GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.14 : 0.09), in: Capsule())
                     .frame(maxWidth: 260, alignment: .trailing)
                 }
 
@@ -128,35 +130,46 @@ struct ConversationFeedView: View {
                     if let tag = message.actionTag {
                         Image(systemName: tag == "translate" ? "character.bubble" : "sparkles")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(tuning.prominentSolidFill ? Color.accentColor : .secondary)
+                            .foregroundStyle(GlassTokens.softLilac)
                     }
                     Text(message.displayText)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7.5)
                 .background(
-                    tuning.prominentSolidFill
-                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.34 : 0.18)
-                        : (colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.28 : 0.16),
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 15,
+                        bottomLeadingRadius: 15,
+                        bottomTrailingRadius: 5,
+                        topTrailingRadius: 15,
+                        style: .continuous
+                    )
                 )
                 .overlay {
-                    if tuning.controlBorderAlpha > 0.001 {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(tuning.controlBorderAlpha * 0.7), lineWidth: 0.55)
-                    }
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 15,
+                        bottomLeadingRadius: 15,
+                        bottomTrailingRadius: 5,
+                        topTrailingRadius: 15,
+                        style: .continuous
+                    )
+                    .strokeBorder(GlassTokens.softLilac.opacity(colorScheme == .dark ? 0.36 : 0.32), lineWidth: 0.65)
                 }
             }
         }
     }
 
     private func assistantBlock(_ message: ConversationMessage) -> some View {
-        AssistantMessageView(
+        let isLatestAssistant = messages.last(where: { $0.role == .assistant })?.id == message.id
+        return AssistantMessageView(
             message: message,
+            assistantDisplayName: assistantDisplayName,
             isCopied: copiedFeedbackID == message.id.uuidString,
+            canRegenerate: isLatestAssistant && !message.isStreaming,
             onCopy: { onCopyMessage(message) },
             onRetry: onRetry
         )
@@ -165,7 +178,9 @@ struct ConversationFeedView: View {
 
 private struct AssistantMessageView: View {
     let message: ConversationMessage
+    let assistantDisplayName: String
     let isCopied: Bool
+    let canRegenerate: Bool
     let onCopy: () -> Void
     let onRetry: () -> Void
 
@@ -174,74 +189,125 @@ private struct AssistantMessageView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if message.hasReasoning {
-                reasoningDisclosure
-            }
-
-            if !message.displayText.isEmpty {
-                StructuredText(markdown: message.displayText, syntaxExtensions: [.math])
-                    .textual.structuredTextStyle(.default)
-                    .textual.textSelection(.enabled)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if message.isStreaming && !message.hasReasoning {
-                HStack(spacing: 8) {
-                    BreathingDotsView()
-                    Text("思考中")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(GlassTokens.primaryPurple.opacity(0.85))
+                        .frame(width: 5.5, height: 5.5)
+                    Text(assistantDisplayName)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(GlassTokens.softLilac)
                 }
-                .padding(.vertical, 4)
-            }
 
-            if let errorMessage = message.errorMessage {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .padding(.top, 1)
-                    Text(errorMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                if message.hasReasoning {
+                    reasoningDisclosure
+                }
+
+                if !message.displayText.isEmpty {
+                    StructuredText(markdown: message.displayText, syntaxExtensions: [.math])
+                        .textual.structuredTextStyle(.default)
+                        .textual.textSelection(.enabled)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("重试", action: onRetry)
-                        .font(.system(size: 11, weight: .semibold))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                } else if message.isStreaming && !message.hasReasoning {
+                    HStack(spacing: 8) {
+                        BreathingDotsView()
+                        Text("思考中")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
 
-            if !message.isStreaming && !message.displayText.isEmpty {
-                HStack(spacing: 10) {
-                    Button(action: onCopy) {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10, weight: .semibold))
-                                .contentTransition(.symbolEffect(.replace))
-                            Text(isCopied ? "已复制" : "复制")
-                                .font(.system(size: 11, weight: .medium))
+                if let errorMessage = message.errorMessage {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(GlassTokens.orchidGlow)
+                            .padding(.top, 1)
+                        Text(errorMessage)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("重试", action: onRetry)
+                            .font(.system(size: 11, weight: .semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(GlassTokens.softLilac)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(GlassTokens.stopPlum.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if !message.isStreaming && !message.displayText.isEmpty {
+                    HStack(spacing: 12) {
+                        Button(action: onCopy) {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .contentTransition(.symbolEffect(.replace))
+                                Text(isCopied ? "已复制" : "复制")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(isCopied ? GlassTokens.softLilac : .secondary)
                         }
-                        .foregroundStyle(isCopied ? .green : .secondary)
-                    }
-                    .buttonStyle(.plain)
+                        .buttonStyle(.plain)
 
-                    if let usage = message.usage {
-                        Text("\(usage.totalTokens) tok")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                        if canRegenerate {
+                            Button(action: onRetry) {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("重新生成")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if let usage = message.usage {
+                            Text("\(usage.totalTokens) tok")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
                     }
-                    Spacer()
+                    .opacity(isHovering || isCopied ? 1.0 : 0.48)
+                    .animation(.easeOut(duration: 0.16), value: isHovering)
                 }
-                .opacity(isHovering || isCopied ? 1.0 : 0.45)
-                .animation(.easeOut(duration: 0.16), value: isHovering)
             }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(
+                colorScheme == .dark
+                    ? Color(red: 0.14, green: 0.11, blue: 0.22).opacity(0.46)
+                    : Color(red: 0.94, green: 0.90, blue: 1.0).opacity(0.62),
+                in: UnevenRoundedRectangle(
+                    topLeadingRadius: 5,
+                    bottomLeadingRadius: 15,
+                    bottomTrailingRadius: 15,
+                    topTrailingRadius: 15,
+                    style: .continuous
+                )
+            )
+            .overlay {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 5,
+                    bottomLeadingRadius: 15,
+                    bottomTrailingRadius: 15,
+                    topTrailingRadius: 15,
+                    style: .continuous
+                )
+                .strokeBorder(
+                    GlassTokens.softLilac.opacity(colorScheme == .dark ? 0.20 : 0.28),
+                    lineWidth: 0.55
+                )
+            }
+            Spacer(minLength: 14)
         }
-        .padding(.horizontal, 2)
         .onHover { hovering in
             isHovering = hovering
         }
@@ -257,7 +323,7 @@ private struct AssistantMessageView: View {
                 HStack(spacing: 5) {
                     Image(systemName: message.isStreaming && message.displayText.isEmpty ? "brain" : "sparkles.rectangle.stack")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(GlassTokens.softLilac)
                     Text(message.isStreaming && message.displayText.isEmpty ? "正在思考…" : "思考过程")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -267,10 +333,9 @@ private struct AssistantMessageView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .background(colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.22), in: Capsule())
+                .background(GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
                 .overlay {
-                    LiquidGlassRim(shape: Capsule())
-                        .opacity(0.45)
+                    Capsule().strokeBorder(GlassTokens.softLilac.opacity(0.28), lineWidth: 0.55)
                 }
             }
             .buttonStyle(.plain)
@@ -284,10 +349,10 @@ private struct AssistantMessageView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(colorScheme == .dark ? Color.black.opacity(0.20) : Color.white.opacity(0.20), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay {
-                        LiquidGlassRim(shape: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .opacity(0.45)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(GlassTokens.softLilac.opacity(0.24), lineWidth: 0.55)
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }

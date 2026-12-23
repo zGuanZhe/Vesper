@@ -34,6 +34,7 @@ final class CompanionPetController: NSObject {
     private var recentReplyBuffer: String = ""
     private var explicitMoodSeenInTurn: Bool = false
     private var lastInferredMood: CompanionMood?
+    private var pendingAffectiveBaseline: AffectiveLive2DBaseline?
     private var activeModelDirectoryURL: URL
     private var isChatOpen: Bool = false
     private var isFadedForMouse: Bool = false
@@ -341,6 +342,15 @@ final class CompanionPetController: NSObject {
         webView.evaluateJavaScript("window.vesperPet?.clearExpression();", completionHandler: nil)
     }
 
+    func applyAffectiveBaseline(_ baseline: AffectiveLive2DBaseline) {
+        pendingAffectiveBaseline = baseline
+        guard isLoaded, let webView = panel?.webView else { return }
+        webView.evaluateJavaScript(
+            String(format: "window.vesperPet?.setAffective(%.3f, %.3f);", baseline.baseMouthForm, baseline.eyeLiveliness),
+            completionHandler: nil
+        )
+    }
+
     // MARK: - Panel Setup
 
     private func ensurePanel() -> CompanionPetPanel {
@@ -542,6 +552,9 @@ extension CompanionPetController: WKScriptMessageHandler {
                 self.availableExpressions = expressions
                 self.applyVerticalOffset(self.settingsStore.settings.companionVerticalOffset)
                 self.applyHeadFollowStrength(self.settingsStore.settings.companionHeadFollowStrength)
+                if let baseline = self.pendingAffectiveBaseline {
+                    self.applyAffectiveBaseline(baseline)
+                }
                 let folderName = self.activeModelDirectoryURL.lastPathComponent
                 self.statusMessage = "已加载：\(folderName)（\(expressions.count) 个表情）"
             case "error":

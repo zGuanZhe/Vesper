@@ -34,8 +34,10 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @Bindable var settingsStore: SettingsStore
     @Bindable var companion: CompanionPetController
+    let affectiveEngine: AffectiveStateEngine
     let onAppearanceChange: (AppearanceMode) -> Void
     let onCompanionVisibilityChange: () -> Void
+    let onPreviewWhisper: () -> Void
 
     @State private var selectedTab: SettingsTab = .companion
     @State private var isTesting = false
@@ -207,6 +209,32 @@ struct SettingsView: View {
                         auditionMood = .gentle
                         companion.triggerMood(.gentle, durationMs: 0)
                     }
+                }
+            }
+            .disabled(!settingsStore.settings.companionEnabled)
+
+            Section("主动陪伴与心境引擎（严格护心流）") {
+                Picker("轻语主动度", selection: $settingsStore.settings.companionProactivity) {
+                    ForEach(CompanionProactivity.allCases) { level in
+                        Text(level.displayName).tag(level)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(settingsStore.settings.companionProactivity.summaryDescription + "；打字中、全屏应用或勿扰模式自动静音。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                let affect = affectiveEngine.snapshot()
+                HStack(spacing: 12) {
+                    affectPill("愉悦", value: (affect.valence + 1.0) * 0.5)
+                    affectPill("活力", value: affect.energy)
+                    affectPill("亲近", value: affect.warmth)
+                    Spacer()
+                    Button("试看轻语气泡") {
+                        onPreviewWhisper()
+                    }
+                    .controlSize(.small)
                 }
             }
             .disabled(!settingsStore.settings.companionEnabled)
@@ -506,6 +534,25 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
+
+    private func affectPill(_ label: String, value: Double) -> some View {
+        let clamped = min(max(value, 0.0), 1.0)
+        return HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(GlassTokens.primaryPurple.opacity(0.14))
+                    Capsule()
+                        .fill(GlassTokens.primaryPurple.opacity(0.82))
+                        .frame(width: max(4, geo.size.width * clamped))
+                }
+            }
+            .frame(width: 44, height: 5)
+        }
+    }
 
     private func moodPreviewChip(_ title: String, mood: CompanionMood) -> some View {
         let isSelected = auditionMood == mood

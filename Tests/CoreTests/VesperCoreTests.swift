@@ -576,4 +576,100 @@ struct VesperCoreTests {
         #expect(content.contains("# Vesper 伴侣架构讨论"))
         #expect(content.contains("### Hiyori"))
     }
+
+    @Test("AffectiveStateEngine decays smoothly, persists state, and maps safe Live2D baselines")
+    func affectiveEngineDecayAndPersistence() throws {
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-affect-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let engine = AffectiveStateEngine(
+            initialState: AffectiveSnapshot(valence: 0.28, energy: 0.64, warmth: 0.60, lastUpdatedAt: t0),
+            persistenceURL: tmpFile
+        )
+        let afterHappy = engine.recordMood(.star, at: t0)
+        #expect(afterHappy.valence > 0.50)
+        #expect(afterHappy.energy > 0.78)
+        #expect(afterHappy.warmth > 0.68)
+
+        // After 25 minutes, valence decays significantly toward baseline while warmth holds much longer.
+        let t1 = t0.addingTimeInterval(25 * 60)
+        let decayed = engine.snapshot(at: t1)
+        #expect(decayed.valence < afterHappy.valence)
+        #expect(decayed.valence > AffectiveSnapshot.baselineValence)
+        #expect(decayed.warmth > 0.65)
+
+        let baseline = engine.live2DBaseline(at: t1)
+        #expect(baseline.baseMouthForm >= 0.16 && baseline.baseMouthForm <= 0.52)
+        #expect(baseline.eyeLiveliness >= 0.92 && baseline.eyeLiveliness <= 1.00)
+
+        // Persistence round-trip preserves state across engine restarts.
+        let reloaded = AffectiveStateEngine(persistenceURL: tmpFile)
+        let reloadedSnap = reloaded.snapshot(at: t0)
+        #expect(abs(reloadedSnap.valence - afterHappy.valence) < 0.001)
+    }
+
+    @Test("AffectiveStateEngine strictly protects user flow (silent, typing, fullscreen, DND, open card)")
+    func whisperFlowProtection() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let engine = AffectiveStateEngine()
+        let calm = AmbientFlowContext(frontmostCategory: .reading, idleSeconds: 90)
+
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: calm, proactivity: .occasional, now: now) == true)
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: calm, proactivity: .silent, now: now) == false)
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: AmbientFlowContext(isTypingRecently: true), proactivity: .lively, now: now) == false)
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: AmbientFlowContext(isFullscreenAppActive: true), proactivity: .lively, now: now) == false)
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: AmbientFlowContext(isDoNotDisturbActive: true), proactivity: .lively, now: now) == false)
+        #expect(engine.canEmitWhisper(kind: .wakeGreeting, context: AmbientFlowContext(isChatCardOpen: true), proactivity: .lively, now: now) == false)
+        // Manual settings preview always works so the user can test the bubble anytime.
+        #expect(engine.canEmitWhisper(kind: .manualPreview, context: AmbientFlowContext(isDoNotDisturbActive: true), proactivity: .silent, now: now) == true)
+    }
+
+    @Test("Restrained whisper triggers handle wake greetings, long Antigravity tasks, and memory revisits")
+    func restrainedWhisperTriggers() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let engine = AffectiveStateEngine()
+        let calm = AmbientFlowContext(frontmostCategory: .reading, idleSeconds: 80)
+
+        // Short away (< 20m) does not trigger under .occasional, long away (>= 20m) does.
+        #expect(engine.evaluateWakeGreeting(awaySeconds: 300, context: calm, proactivity: .occasional, now: t0) == nil)
+        let wake = engine.evaluateWakeGreeting(awaySeconds: 1800, context: calm, proactivity: .occasional, userName: "观", now: t0)
+        #expect(wake?.kind == .wakeGreeting)
+        #expect(wake?.message.contains("欢迎回来，观") == true)
+
+        // Long Antigravity task completion triggers after cooldown.
+        let t1 = t0.addingTimeInterval(60)
+        let done = engine.evaluateLongTaskCompletion(durationSeconds: 24, backend: .antigravity, context: calm, proactivity: .occasional, now: t1)
+        #expect(done?.kind == .longTaskCompleted)
+        #expect(done?.mood == .star)
+
+        // Memory revisit extracts clean topic from agy-soul journals and respects cooldown.
+        let soul = AgySoulSnapshot(
+            characterID: "hiyori",
+            userID: "guan",
+            characterName: "Hiyori",
+            userName: "观",
+            characterBody: "",
+            userBody: "",
+            recentJournals: ["[2026-12-23] 一起打磨 Vesper 桌宠的 Phase B 陪伴引擎。"],
+            dataDirectory: "/tmp"
+        )
+        let topic = AffectiveStateEngine.extractRecentMemoryTopic(from: soul)
+        #expect(topic == "一起打磨 Vesper 桌宠的 P…")
+        let t2 = t1.addingTimeInterval(2400)
+        let revisit = engine.evaluateMemoryRevisit(soulSnapshot: soul, context: calm, proactivity: .occasional, now: t2)
+        #expect(revisit?.kind == .memoryRevisit)
+        #expect(revisit?.followUpHint != nil)
+    }
+
+    @Test("AmbientAppCategory classifies common macOS apps cleanly")
+    func ambientAppClassification() {
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "com.apple.dt.Xcode") == .coding)
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "md.obsidian") == .writing)
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "com.apple.Preview") == .reading)
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "com.apple.Safari") == .browsing)
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "com.colliderli.iina") == .media)
+        #expect(AmbientAppCategory.classify(bundleIdentifier: "com.tencent.xinWeChat") == .communication)
+    }
 }

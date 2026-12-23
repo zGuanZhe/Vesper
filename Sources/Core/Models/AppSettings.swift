@@ -30,6 +30,30 @@ public enum CompanionAnchorMode: String, CaseIterable, Sendable, Codable, Identi
     }
 }
 
+public enum CompanionProactivity: String, CaseIterable, Sendable, Codable, Identifiable {
+    case silent
+    case occasional
+    case lively
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .silent: return "静默守候"
+        case .occasional: return "偶尔轻语"
+        case .lively: return "灵动伴读"
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .silent: return "只流转细腻神态，绝不主动弹出轻语气泡"
+        case .occasional: return "仅在久别唤醒、长任务完成或偶尔记忆回访时轻声气泡提醒（推荐）"
+        case .lively: return "冷却更短，更常在你切回阅读/歇气间隙轻语陪伴"
+        }
+    }
+}
+
 public struct AppSettings: Sendable, Codable, Equatable {
     public var baseURL: String
     public var defaultModel: String
@@ -59,6 +83,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var antigravityWorkingDirectory: String
     public var syncAgySoulCard: Bool
     public var companionMemoryEnabled: Bool
+    public var companionProactivity: CompanionProactivity
     public var obsidianArchiveDirectory: String
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
@@ -96,6 +121,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         antigravityWorkingDirectory: String = "",
         syncAgySoulCard: Bool = true,
         companionMemoryEnabled: Bool = true,
+        companionProactivity: CompanionProactivity = .occasional,
         obsidianArchiveDirectory: String = AppSettings.defaultObsidianArchiveDirectory
     ) {
         self.baseURL = baseURL
@@ -126,6 +152,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.antigravityWorkingDirectory = antigravityWorkingDirectory
         self.syncAgySoulCard = syncAgySoulCard
         self.companionMemoryEnabled = companionMemoryEnabled
+        self.companionProactivity = companionProactivity
         self.obsidianArchiveDirectory = obsidianArchiveDirectory
     }
 
@@ -159,6 +186,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.antigravityWorkingDirectory = try c.decodeIfPresent(String.self, forKey: .antigravityWorkingDirectory) ?? ""
         self.syncAgySoulCard = try c.decodeIfPresent(Bool.self, forKey: .syncAgySoulCard) ?? true
         self.companionMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionMemoryEnabled) ?? true
+        self.companionProactivity = try c.decodeIfPresent(CompanionProactivity.self, forKey: .companionProactivity) ?? .occasional
         self.obsidianArchiveDirectory = try c.decodeIfPresent(String.self, forKey: .obsidianArchiveDirectory) ?? Self.defaultObsidianArchiveDirectory
     }
 

@@ -3,6 +3,13 @@ import Foundation
 import Observation
 import VesperCore
 
+struct TurnCompletionInfo: Sendable {
+    let durationSeconds: TimeInterval
+    let backend: ChatBackendKind
+    let wasSubstantive: Bool
+    let actionTag: String?
+}
+
 @Observable
 @MainActor
 final class CardSessionCoordinator {
@@ -44,6 +51,7 @@ final class CardSessionCoordinator {
     var onAssistantDelta: ((String) -> Void)?
     var onCompanionMood: ((CompanionMood) -> Void)?
     var onAssistantFinished: (() -> Void)?
+    var onTurnCompleted: ((TurnCompletionInfo) -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -853,6 +861,7 @@ final class CardSessionCoordinator {
         onStreamingStateChanged?(true)
 
         let latestActionTag = history.last(where: { $0.role == .user })?.actionTag
+        let turnStartedAt = Date()
         // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
         let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
         if latestActionTag != "translate" && settingsStore.settings.companionPersonaEnabled {
@@ -933,6 +942,13 @@ final class CardSessionCoordinator {
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
                 self.onAssistantFinished?()
+                let finalText = self.messages.first(where: { $0.id == targetID })?.displayText ?? ""
+                self.onTurnCompleted?(TurnCompletionInfo(
+                    durationSeconds: max(0, Date().timeIntervalSince(turnStartedAt)),
+                    backend: effectiveBackend,
+                    wasSubstantive: latestActionTag != "translate" && finalText.count >= 24,
+                    actionTag: latestActionTag
+                ))
                 self.persistCurrentSession()
             } catch let aiError as AIError where aiError == .cancelled {
                 let tail = self.moodFilter.finish()
@@ -947,6 +963,13 @@ final class CardSessionCoordinator {
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
                 self.onAssistantFinished?()
+                let finalText = self.messages.first(where: { $0.id == targetID })?.displayText ?? ""
+                self.onTurnCompleted?(TurnCompletionInfo(
+                    durationSeconds: max(0, Date().timeIntervalSince(turnStartedAt)),
+                    backend: effectiveBackend,
+                    wasSubstantive: latestActionTag != "translate" && finalText.count >= 24,
+                    actionTag: latestActionTag
+                ))
                 self.persistCurrentSession()
             } catch {
                 self.flushBufferedDeltas()

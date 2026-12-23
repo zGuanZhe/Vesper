@@ -189,6 +189,7 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let expResetTimer = null;
         let availableExpressions = [];
         let baseMouthForm = 0.28;
+        let baseEyeLiveliness = 1.0;
 
         // Smoothly interpolated mood posture + expression parameters reflecting Hiyori's full emotional range.
         // Pre-physics values drive updateFocus(); post-physics values override PhysicsSetting15 in beforeModelUpdate.
@@ -295,9 +296,12 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const preset = moodPresets[activeMood] || moodPresets.gentle;
           const moodLerp = 1 - Math.exp(-dt * 6.5);
           for (const k of Object.keys(moodCur)) {
-            const targetVal = (k === "eyeCeiling" && !isStreaming && activeMood === "gentle" && idleSeconds >= 300)
-              ? Math.min(preset.eyeCeiling, 0.68)
-              : preset[k];
+            let targetVal = preset[k];
+            if (k === "eyeCeiling" && activeMood === "gentle") {
+              targetVal = (!isStreaming && idleSeconds >= 300)
+                ? Math.min(preset.eyeCeiling, 0.68)
+                : clamp(preset.eyeCeiling * baseEyeLiveliness, 0.90, 1.00);
+            }
             moodCur[k] += (targetVal - moodCur[k]) * moodLerp;
           }
 
@@ -548,6 +552,10 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           },
           setMouthForm(val) {
             baseMouthForm = Math.max(-1, Math.min(1, Number(val) || 0));
+          },
+          setAffective(mouthForm, eyeLiveliness) {
+            baseMouthForm = Math.max(-1, Math.min(1, Number(mouthForm) || 0.28));
+            baseEyeLiveliness = Math.max(0.90, Math.min(1.0, Number(eyeLiveliness) || 1.0));
           },
           setVerticalOffset(ratio) {
             verticalOffsetRatio = Math.max(0.0, Math.min(0.40, Number(ratio) || 0));

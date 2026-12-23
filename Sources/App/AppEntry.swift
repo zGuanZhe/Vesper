@@ -18,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsStore = SettingsStore.shared
     private let workspace = CardWorkspaceManager()
     private let companion = CompanionPetController()
+    private let affectiveEngine = AffectiveStateEngine(persistenceURL: AffectiveStateEngine.defaultPersistenceURL)
+    private let ambientMonitor = AmbientContextMonitor()
+    private let whisperController = CompanionWhisperController()
     private let hotkeys = HotkeyController()
     private var statusItem: NSStatusItem?
     private var companionToggleMenuItem: NSMenuItem?
@@ -42,17 +45,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.companion.handleAssistantDelta(delta)
         }
         workspace.onCompanionMood = { [weak self] mood in
-            self?.companion.triggerMood(mood)
+            guard let self else { return }
+            self.companion.triggerMood(mood)
+            self.affectiveEngine.recordMood(mood)
+            self.companion.applyAffectiveBaseline(self.affectiveEngine.live2DBaseline())
         }
         workspace.onCompanionNudge = { [weak self] kind in
             self?.companion.nudge(kind)
         }
+        workspace.onTurnCompleted = { [weak self] info in
+            self?.handleTurnCompleted(info)
+        }
         workspace.onCardVisibilityChanged = { [weak self] isOpen in
-            self?.companion.setChatVisible(isOpen)
+            guard let self else { return }
+            self.companion.setChatVisible(isOpen)
+            if isOpen {
+                self.whisperController.dismiss(animated: true)
+            }
         }
 
         companion.onCompanionMoved = { [weak self] headFrame in
             self?.workspace.companionDidMove(to: headFrame)
+            self?.whisperController.reposition(above: headFrame)
+        }
+
+        whisperController.onTapWhisper = { [weak self] whisper in
+            self?.workspace.openPrimaryFromWhisper(followUpHint: whisper.followUpHint)
+        }
+
+        ambientMonitor.onWakeReturn = { [weak self] awaySeconds in
+            self?.handleWakeReturn(awaySeconds: awaySeconds)
+        }
+
+        ambientMonitor.onPeriodicCalmTick = { [weak self] in
+            self?.handlePeriodicCalmTick()
         }
 
         #if DEBUG
@@ -84,8 +110,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.register()
 
         companion.syncWithSettings()
+        companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
         syncCompanionMenuTitle()
         ScreenOCRService.shared.warmUpIfStale()
+    }
+
+    // MARK: - Phase B Restrained Proactive Companion
+
+    private func handleTurnCompleted(_ info: TurnCompletionInfo) {
+        guard info.actionTag != "translate" else { return }
+        affectiveEngine.recordConversationTurn(wasSubstantive: info.wasSubstantive)
+        companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+
+        guard settingsStore.settings.companionEnabled,
+              settingsStore.settings.companionPersonaEnabled else { return }
+
+        // Only whisper long-task completions when user isn't actively staring at Vesper as frontmost app.
+        let vesperIsFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
+        let isCardEffectivelyOpen = workspace.hasAnyVisibleCard && vesperIsFrontmost
+        let context = ambientMonitor.currentFlowContext(isChatCardOpen: isCardEffectivelyOpen)
+        if let whisper = affectiveEngine.evaluateLongTaskCompletion(
+            durationSeconds: info.durationSeconds,
+            backend: info.backend,
+            context: context,
+            proactivity: settingsStore.settings.companionProactivity
+        ) {
+            presentWhisper(whisper)
+        }
+    }
+
+    private func handleWakeReturn(awaySeconds: TimeInterval) {
+        guard settingsStore.settings.companionEnabled,
+              settingsStore.settings.companionPersonaEnabled else { return }
+        let context = ambientMonitor.currentFlowContext(isChatCardOpen: workspace.hasAnyVisibleCard)
+        let userName = AgySoulBridge.loadSnapshot()?.userName ?? "观"
+        if let whisper = affectiveEngine.evaluateWakeGreeting(
+            awaySeconds: awaySeconds,
+            context: context,
+            proactivity: settingsStore.settings.companionProactivity,
+            userName: userName
+        ) {
+            presentWhisper(whisper)
+            companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+        }
+    }
+
+    private func handlePeriodicCalmTick() {
+        companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+        guard settingsStore.settings.companionEnabled,
+              settingsStore.settings.companionPersonaEnabled,
+              settingsStore.settings.syncAgySoulCard else { return }
+
+        let context = ambientMonitor.currentFlowContext(isChatCardOpen: workspace.hasAnyVisibleCard)
+        let soul = AgySoulBridge.loadSnapshot()
+        if let whisper = affectiveEngine.evaluateMemoryRevisit(
+            soulSnapshot: soul,
+            context: context,
+            proactivity: settingsStore.settings.companionProactivity
+        ) {
+            presentWhisper(whisper)
+        }
+    }
+
+    private func presentWhisper(_ whisper: CompanionWhisper) {
+        companion.triggerMood(whisper.mood, durationMs: Int(whisper.displayDuration * 1000))
+        whisperController.show(whisper, above: companion.headAnchorFrame)
+    }
+
+    private func previewWhisperFromSettings() {
+        guard settingsStore.settings.companionEnabled else { return }
+        let soul = settingsStore.settings.syncAgySoulCard ? AgySoulBridge.loadSnapshot() : nil
+        let sampleText: String
+        if let topic = AffectiveStateEngine.extractRecentMemoryTopic(from: soul) {
+            sampleText = "呜姆……刚翻到手账里的「\(topic)」，点击这个气泡就能直接跟我接着聊喔～"
+        } else {
+            sampleText = "欸嘿～这种轻语气泡不会抢你的输入焦点，几秒后自己淡掉，点一下就能展开聊天喔。"
+        }
+        presentWhisper(CompanionWhisper(
+            kind: .manualPreview,
+            message: sampleText,
+            mood: .happy,
+            displayDuration: 6.2
+        ))
     }
 
     private func setupMainMenu() {
@@ -232,12 +338,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = SettingsView(
             settingsStore: settingsStore,
             companion: companion,
+            affectiveEngine: affectiveEngine,
             onAppearanceChange: { [weak self] mode in
                 self?.workspace.updateAppearance(mode)
             },
             onCompanionVisibilityChange: { [weak self] in
                 self?.companion.syncWithSettings()
                 self?.syncCompanionMenuTitle()
+            },
+            onPreviewWhisper: { [weak self] in
+                self?.previewWhisperFromSettings()
             }
         )
         let hosting = NSHostingController(rootView: view)

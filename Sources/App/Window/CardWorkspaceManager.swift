@@ -28,6 +28,7 @@ final class CardWorkspaceManager {
     var onCompanionSpeechDelta: ((String) -> Void)?
     var onCompanionMood: ((CompanionMood) -> Void)?
     var onCompanionNudge: ((String) -> Void)?
+    var onTurnCompleted: ((TurnCompletionInfo) -> Void)?
     var onCardVisibilityChanged: ((Bool) -> Void)?
 
     init(
@@ -71,6 +72,28 @@ final class CardWorkspaceManager {
         let companionAnchor = companionHeadAnchorProvider?()
 
         primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
+        if primaryController.isVisible {
+            onCompanionNudge?("attentive")
+            ensureInRibbon(primaryController.coordinator.windowID)
+            if visibleOrderedControllers.count <= 1 {
+                primaryController.setSqueezedWidth(nil)
+            }
+        }
+        syncSelectionMonitor()
+    }
+
+    /// Smoothly reveals or focuses the primary chat card when the user clicks Hiyori's whisper bubble.
+    func openPrimaryFromWhisper(followUpHint: String? = nil) {
+        let companionAnchor = companionHeadAnchorProvider?()
+        if !primaryController.isVisible {
+            primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            primaryController.restoreAfterCapture(focus: true)
+        }
+        if let hint = followUpHint, !hint.isEmpty, primaryController.coordinator.composerText.isEmpty {
+            primaryController.coordinator.composerText = hint
+        }
         if primaryController.isVisible {
             onCompanionNudge?("attentive")
             ensureInRibbon(primaryController.coordinator.windowID)
@@ -355,6 +378,9 @@ final class CardWorkspaceManager {
         }
         controller.coordinator.onAssistantFinished = { [weak self] in
             self?.onCompanionNudge?("finish")
+        }
+        controller.coordinator.onTurnCompleted = { [weak self] info in
+            self?.onTurnCompleted?(info)
         }
     }
 

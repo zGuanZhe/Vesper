@@ -26,6 +26,8 @@ final class CardWorkspaceManager {
     var companionHeadAnchorProvider: (() -> NSRect?)?
     var onCompanionStreamingChanged: ((Bool) -> Void)?
     var onCompanionSpeechDelta: ((String) -> Void)?
+    var onCompanionMood: ((CompanionMood) -> Void)?
+    var onCompanionNudge: ((String) -> Void)?
     var onCardVisibilityChanged: ((Bool) -> Void)?
 
     init(
@@ -70,6 +72,7 @@ final class CardWorkspaceManager {
 
         primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
         if primaryController.isVisible {
+            onCompanionNudge?("attentive")
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {
                 primaryController.setSqueezedWidth(nil)
@@ -346,6 +349,12 @@ final class CardWorkspaceManager {
         }
         controller.coordinator.onAssistantDelta = { [weak self] delta in
             self?.onCompanionSpeechDelta?(delta)
+        }
+        controller.coordinator.onCompanionMood = { [weak self] mood in
+            self?.onCompanionMood?(mood)
+        }
+        controller.coordinator.onAssistantFinished = { [weak self] in
+            self?.onCompanionNudge?("finish")
         }
     }
 

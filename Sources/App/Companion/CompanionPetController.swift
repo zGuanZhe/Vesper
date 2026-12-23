@@ -28,10 +28,12 @@ final class CompanionPetController: NSObject {
     private var mousePollTimer: Timer?
     private var lastSentGaze: CGPoint = .zero
     private var hasSentGaze: Bool = false
+    private var lastIdlePushTime: CFTimeInterval = 0
     private var activeModelDirectoryURL: URL
     private var isChatOpen: Bool = false
     private var isFadedForMouse: Bool = false
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
 
     init(settingsStore: SettingsStore = .shared) {
         self.settingsStore = settingsStore
@@ -47,11 +49,24 @@ final class CompanionPetController: NSObject {
                 self?.repositionToBottomLeft()
             }
         }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.nudge("wake")
+            }
+        }
     }
 
     deinit {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
     }
 
@@ -281,6 +296,17 @@ final class CompanionPetController: NSObject {
         }
     }
 
+    func triggerMood(_ mood: CompanionMood, durationMs: Int = 5200) {
+        guard isLoaded, let webView = panel?.webView else { return }
+        webView.evaluateJavaScript("window.vesperPet?.setMood('\(mood.rawValue)', \(durationMs));", completionHandler: nil)
+    }
+
+    func nudge(_ kind: String) {
+        guard isLoaded, let webView = panel?.webView else { return }
+        let escaped = kind.replacingOccurrences(of: "'", with: "\\'")
+        webView.evaluateJavaScript("window.vesperPet?.nudge('\(escaped)');", completionHandler: nil)
+    }
+
     func triggerExpression(_ name: String, durationMs: Int = 0) {
         guard isLoaded, let webView = panel?.webView else { return }
         let escaped = name.replacingOccurrences(of: "'", with: "\\'")
@@ -392,6 +418,17 @@ final class CompanionPetController: NSObject {
         updateProximityFade(for: mouse)
 
         guard isLoaded, !isFadedForMouse else { return }
+
+        // Push OS idle duration at ~1Hz so the stage runs restrained tiered idle life (zero permissions).
+        let now = CACurrentMediaTime()
+        if now - lastIdlePushTime >= 1.0 {
+            lastIdlePushTime = now
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+            panel.webView.evaluateJavaScript(
+                String(format: "window.vesperPet?.setIdleSeconds(%.1f);", idle),
+                completionHandler: nil
+            )
+        }
 
         let screenFrame = panel.screen?.frame
             ?? NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame

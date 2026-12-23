@@ -177,13 +177,38 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let speechEnergy = 0;
         let speechPhase = 0;
         let breathPhase = 0;
+        let idlePhase = 0;
+        let idleSeconds = 0;
+        let saccadeX = 0;
+        let saccadeY = 0;
+        let nextSaccadeAt = performance.now() + 4500;
         let lastFrameTime = performance.now();
         let nextBlinkAt = performance.now() + 2400;
         let blinkProgress = -1;
         let expResetTimer = null;
-        let activeExpression = null;
-        let expressionMap = {};
+        let availableExpressions = [];
         let baseMouthForm = 0.28;
+
+        // Restrained mood micro-posture targets (smoothly interpolated into head & mouth baseline).
+        let activeMood = "gentle";
+        let moodResetTimer = null;
+        let moodTiltCur = 0;
+        let moodPitchCur = 0;
+        let moodSmileCur = 0.28;
+        let moodEyeCeilingCur = 1.0;
+
+        // Subtle micro-reaction pulse (attentive / finish / wake).
+        let nudgeType = null;
+        let nudgeProgress = 1.0;
+
+        const moodPresets = {
+          gentle:  { expr: null,       tilt: 0.0,  pitch: 0.0,  smile: 0.30, eyeCeiling: 1.00 },
+          blush:   { expr: "blush",    tilt: 3.6,  pitch: -2.6, smile: 0.40, eyeCeiling: 0.96 },
+          star:    { expr: "star_eye", tilt: -2.0, pitch: 2.4,  smile: 0.48, eyeCeiling: 1.00 },
+          curious: { expr: null,       tilt: 6.5,  pitch: 1.5,  smile: 0.22, eyeCeiling: 1.00 },
+          tears:   { expr: "tears",    tilt: -2.2, pitch: -3.8, smile: 0.06, eyeCeiling: 0.92 },
+          sleepy:  { expr: null,       tilt: 2.5,  pitch: -4.2, smile: 0.18, eyeCeiling: 0.76 }
+        };
 
         function layoutModel() {
           if (!currentModel) return;
@@ -218,23 +243,18 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           } catch (_) {}
         }
 
-        function applyExpressionParams(core) {
-          if (!activeExpression || !expressionMap[activeExpression]) return;
-          const params = expressionMap[activeExpression];
-          for (const item of params) {
-            try {
-              const idx = core.getParameterIndex(item.Id);
-              if (idx < 0) continue;
-              if (item.Blend === "Multiply") {
-                core.setParameterValueByIndex(idx, core.getParameterValueByIndex(idx) * item.Value);
-              } else if (item.Blend === "Overwrite") {
-                core.setParameterValueByIndex(idx, item.Value);
-              } else {
-                const def = core.getParameterDefaultValueByIndex(idx);
-                core.setParameterValueByIndex(idx, def + item.Value);
-              }
-            } catch (_) {}
-          }
+        // Delegate smooth FadeIn/FadeOut expression blending to pixi-live2d-display's native ExpressionManager.
+        function applyNativeExpression(name) {
+          if (!currentModel) return;
+          try {
+            const mgr = currentModel.internalModel?.motionManager?.expressionManager;
+            if (!mgr) return;
+            if (name && availableExpressions.includes(name)) {
+              currentModel.expression(name);
+            } else {
+              mgr.resetExpression();
+            }
+          } catch (_) {}
         }
 
         function clamp(v, lo, hi) {
@@ -251,39 +271,104 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const dt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.05);
           lastFrameTime = now;
 
+          // Smooth mood micro-posture interpolation.
+          const preset = moodPresets[activeMood] || moodPresets.gentle;
+          const moodLerp = 1 - Math.exp(-dt * 3.8);
+          moodTiltCur += (preset.tilt - moodTiltCur) * moodLerp;
+          moodPitchCur += (preset.pitch - moodPitchCur) * moodLerp;
+          moodSmileCur += (preset.smile - moodSmileCur) * moodLerp;
+
+          // Tiered restrained idle life (Tier 1: 0-45s calm; Tier 2: 45s-4m soft gaze drift; Tier 3: 4m+ gentle drowsy).
+          idlePhase += dt;
+          const isTier2Idle = !isStreaming && idleSeconds >= 45;
+          const isTier3Idle = !isStreaming && idleSeconds >= 240;
+
+          const targetEyeCeiling = isTier3Idle ? Math.min(preset.eyeCeiling, 0.78) : preset.eyeCeiling;
+          moodEyeCeilingCur += (targetEyeCeiling - moodEyeCeilingCur) * (1 - Math.exp(-dt * 2.2));
+
+          if (now >= nextSaccadeAt) {
+            if (isTier2Idle) {
+              saccadeX = (Math.random() - 0.5) * 0.36;
+              saccadeY = (Math.random() - 0.5) * 0.22;
+              nextSaccadeAt = now + 3800 + Math.random() * 4200;
+            } else {
+              saccadeX = 0;
+              saccadeY = 0;
+              nextSaccadeAt = now + 2600;
+            }
+          }
+
+          let idleHeadX = 0;
+          let idleHeadY = 0;
+          let idleHeadZ = 0;
+          if (isTier2Idle) {
+            idleHeadX = Math.sin(idlePhase * 0.38) * 3.2;
+            idleHeadY = Math.sin(idlePhase * 0.27 + 0.6) * 1.8 - (isTier3Idle ? 3.2 : 0.0);
+            idleHeadZ = Math.sin(idlePhase * 0.31 + 1.1) * 2.0;
+          }
+
+          // Micro-reaction nod (attentive / finish / wake).
+          let nudgePitch = 0;
+          let nudgeTilt = 0;
+          if (nudgeType && nudgeProgress < 1.0) {
+            const dur = nudgeType === "wake" ? 0.55 : 0.36;
+            nudgeProgress = Math.min(1.0, nudgeProgress + dt / dur);
+            const env = Math.sin(nudgeProgress * Math.PI);
+            if (nudgeType === "attentive") {
+              nudgePitch = -3.8 * env;
+            } else if (nudgeType === "finish") {
+              nudgePitch = -2.8 * env;
+              nudgeTilt = 2.0 * env;
+            } else if (nudgeType === "wake") {
+              nudgePitch = 4.2 * env;
+              nudgeTilt = -2.2 * env;
+            }
+            if (nudgeProgress >= 1.0) {
+              nudgeType = null;
+            }
+          }
+
           // Eyes lead responsively while head trails smoothly scaled by user-configurable strength.
           const eyeLerp = 1 - Math.exp(-dt * 10.5);
           const headLerp = 1 - Math.exp(-dt * 6.8);
-          eyeCurX += (gazeTargetX - eyeCurX) * eyeLerp;
-          eyeCurY += (gazeTargetY - eyeCurY) * eyeLerp;
+          const targetEyeX = clamp(gazeTargetX + (isTier2Idle ? saccadeX : 0), -1.0, 1.0);
+          const targetEyeY = clamp(gazeTargetY + (isTier2Idle ? saccadeY : 0), -1.0, 1.0);
+          eyeCurX += (targetEyeX - eyeCurX) * eyeLerp;
+          eyeCurY += (targetEyeY - eyeCurY) * eyeLerp;
           headCurX += (gazeTargetX - headCurX) * headLerp;
           headCurY += (gazeTargetY - headCurY) * headLerp;
 
           setParamSafe(core, "ParamEyeBallX", clamp(eyeCurX * 0.92, -1.0, 1.0), 1.0);
           setParamSafe(core, "ParamEyeBallY", clamp(eyeCurY * 0.80, -1.0, 1.0), 1.0);
 
-          const angleX = clamp(headCurX * (26.0 * headFollowStrength), -30.0, 30.0);
-          const angleY = clamp(headCurY * (20.0 * headFollowStrength), -30.0, 30.0);
-          const angleZ = clamp(headCurX * (-8.0 * headFollowStrength) + headCurX * headCurY * (-4.0 * headFollowStrength), -30.0, 30.0);
+          const angleX = clamp(headCurX * (26.0 * headFollowStrength) + idleHeadX, -30.0, 30.0);
+          const angleY = clamp(headCurY * (20.0 * headFollowStrength) + moodPitchCur + idleHeadY + nudgePitch, -30.0, 30.0);
+          const angleZ = clamp(
+            headCurX * (-8.0 * headFollowStrength)
+              + headCurX * headCurY * (-4.0 * headFollowStrength)
+              + moodTiltCur + idleHeadZ + nudgeTilt,
+            -30.0,
+            30.0
+          );
           setParamSafe(core, "ParamAngleX", angleX, 1.0);
           setParamSafe(core, "ParamAngleY", angleY, 1.0);
           setParamSafe(core, "ParamAngleZ", angleZ, 1.0);
-          setParamSafe(core, "ParamBodyAngleX", clamp(headCurX * (7.5 * headFollowStrength), -10.0, 10.0), 1.0);
+          setParamSafe(core, "ParamBodyAngleX", clamp(headCurX * (7.5 * headFollowStrength) + idleHeadX * 0.25, -10.0, 10.0), 1.0);
 
-          // Gentle natural breathing (drives shoulder, chest, and hair micro-sway via physics)
-          breathPhase += dt * 1.55;
+          // Gentle natural breathing (slower when peacefully drowsy).
+          breathPhase += dt * (isTier3Idle ? 1.15 : 1.55);
           const breath = (Math.sin(breathPhase) + 1) * 0.5;
           setParamSafe(core, "ParamBreath", breath, 1.0);
 
-          // Serene soft smile baseline (also drives subtle eye-smile physics)
-          setParamSafe(core, "ParamMouthForm", baseMouthForm, 1.0);
+          // Serene soft smile baseline modulated by mood.
+          setParamSafe(core, "ParamMouthForm", clamp(moodSmileCur + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
 
-          // Automatic natural blink (feeds into eyelash & highlight physics)
+          // Automatic natural blink (feeds into eyelash & highlight physics).
           if (blinkProgress < 0 && now >= nextBlinkAt) {
             blinkProgress = 0;
           }
           if (blinkProgress >= 0) {
-            blinkProgress += dt / 0.19;
+            blinkProgress += dt / (isTier3Idle ? 0.28 : 0.19);
             let eyeOpen = 1.0;
             if (blinkProgress < 0.45) {
               eyeOpen = 1.0 - (blinkProgress / 0.45);
@@ -291,18 +376,18 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
               eyeOpen = (blinkProgress - 0.45) / 0.55;
             } else {
               blinkProgress = -1;
-              nextBlinkAt = now + 2600 + Math.random() * 3400;
+              nextBlinkAt = now + (isTier3Idle ? 4200 : 2600) + Math.random() * 3400;
               eyeOpen = 1.0;
             }
-            const smoothEye = eyeOpen * eyeOpen * (3 - 2 * eyeOpen);
+            const smoothEye = eyeOpen * eyeOpen * (3 - 2 * eyeOpen) * moodEyeCeilingCur;
             setParamSafe(core, "ParamEyeLOpen", smoothEye, 1.0);
             setParamSafe(core, "ParamEyeROpen", smoothEye, 1.0);
           } else {
-            setParamSafe(core, "ParamEyeLOpen", 1.0, 1.0);
-            setParamSafe(core, "ParamEyeROpen", 1.0, 1.0);
+            setParamSafe(core, "ParamEyeLOpen", moodEyeCeilingCur, 1.0);
+            setParamSafe(core, "ParamEyeROpen", moodEyeCeilingCur, 1.0);
           }
 
-          // Lively streaming lip-sync (feeds into cheek & highlight micro-motion via physics)
+          // Lively streaming lip-sync (feeds into cheek & highlight micro-motion via physics).
           if (isStreaming) {
             speechPhase += dt * 18.5;
             speechEnergy = Math.max(0.42, speechEnergy * Math.exp(-dt * 3.2));
@@ -317,48 +402,10 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           }
         }
 
-        function onBeforeModelUpdate() {
-          if (!currentModel || !currentModel.internalModel || !currentModel.internalModel.coreModel) return;
-          const core = currentModel.internalModel.coreModel;
-          // Active gentle expression overlay (blush / star_eye / tears) applied after physics.
-          applyExpressionParams(core);
-        }
-
-        async function loadExpressions(modelUrl, modelJson) {
-          expressionMap = {};
-          const list = modelJson?.FileReferences?.Expressions || [];
-          const base = modelUrl.slice(0, modelUrl.lastIndexOf("/") + 1);
-          for (const entry of list) {
-            try {
-              const res = await fetch(base + entry.File);
-              if (!res.ok) continue;
-              const data = await res.json();
-              if (Array.isArray(data?.Parameters)) {
-                expressionMap[entry.Name] = data.Parameters;
-              }
-            } catch (_) {}
-          }
-          return Object.keys(expressionMap);
-        }
-
-        async function waitCoreReady() {
-          for (let i = 0; i < 40; i++) {
-            if (window.Live2DCubismCore && window.Live2DCubismCore.Moc) {
-              try {
-                window.Live2DCubismCore.Version.csmGetVersion();
-                return true;
-              } catch (_) {}
-            }
-            await new Promise(r => setTimeout(r, 40));
-          }
-          return true;
-        }
-
         async function loadModel(modelUrl) {
           try {
             await waitCoreReady();
             if (currentModel) {
-              try { currentModel.internalModel?.off?.("beforeModelUpdate", onBeforeModelUpdate); } catch (_) {}
               app.stage.removeChild(currentModel);
               currentModel.destroy({ children: true });
               currentModel = null;
@@ -366,7 +413,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             const res = await fetch(modelUrl);
             if (!res.ok) throw new Error("Model settings HTTP " + res.status);
             const modelJson = await res.json();
-            const expNames = await loadExpressions(modelUrl, modelJson);
+            availableExpressions = (modelJson?.FileReferences?.Expressions || [])
+              .map(entry => entry?.Name)
+              .filter(Boolean);
 
             const model = await PIXI.live2d.Live2DModel.from(modelUrl, {
               autoInteract: false,
@@ -376,10 +425,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             lastFrameTime = performance.now();
             model.internalModel.breath = null;
             model.internalModel.updateFocus = onUpdateFocus;
-            model.internalModel.on("beforeModelUpdate", onBeforeModelUpdate);
             app.stage.addChild(model);
             layoutModel();
-            post("ready", { expressions: expNames });
+            post("ready", { expressions: availableExpressions });
           } catch (err) {
             post("error", { message: String(err && err.message ? err.message : err) });
           }
@@ -391,30 +439,51 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             gazeTargetX = Math.max(-1, Math.min(1, nx));
             gazeTargetY = Math.max(-1, Math.min(1, ny));
           },
+          setIdleSeconds(sec) {
+            idleSeconds = Math.max(0, Number(sec) || 0);
+          },
+          nudge(kind = "attentive") {
+            nudgeType = String(kind || "attentive");
+            nudgeProgress = 0.0;
+          },
+          setMood(mood, durationMs = 5200) {
+            if (moodResetTimer) {
+              clearTimeout(moodResetTimer);
+              moodResetTimer = null;
+            }
+            const key = moodPresets[mood] ? mood : "gentle";
+            activeMood = key;
+            applyNativeExpression(moodPresets[key].expr);
+            if (key !== "gentle" && durationMs > 0) {
+              moodResetTimer = setTimeout(() => {
+                activeMood = "gentle";
+                applyNativeExpression(null);
+                moodResetTimer = null;
+              }, durationMs);
+            }
+          },
           setStreaming(flag) {
             isStreaming = !!flag;
             if (!isStreaming) {
               speechEnergy = 0;
             } else {
               speechEnergy = Math.max(speechEnergy, 0.55);
+              idleSeconds = 0;
             }
           },
           pulseSpeech(intensity = 0.8) {
             speechEnergy = Math.min(1.0, Math.max(speechEnergy, intensity));
+            idleSeconds = 0;
           },
           setExpression(name, durationMs = 0) {
             if (expResetTimer) {
               clearTimeout(expResetTimer);
               expResetTimer = null;
             }
-            if (!name || !expressionMap[name]) {
-              activeExpression = null;
-              return;
-            }
-            activeExpression = name;
-            if (durationMs > 0) {
+            applyNativeExpression(name);
+            if (name && durationMs > 0) {
               expResetTimer = setTimeout(() => {
-                activeExpression = null;
+                applyNativeExpression(null);
                 expResetTimer = null;
               }, durationMs);
             }
@@ -424,7 +493,8 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
               clearTimeout(expResetTimer);
               expResetTimer = null;
             }
-            activeExpression = null;
+            activeMood = "gentle";
+            applyNativeExpression(null);
           },
           setMouthForm(val) {
             baseMouthForm = Math.max(-1, Math.min(1, Number(val) || 0));

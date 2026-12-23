@@ -275,6 +275,9 @@ struct UnifiedCardView: View {
                                     onExportMarkdown: { session in
                                         coordinator.copySessionMarkdown(session)
                                     },
+                                    onArchiveObsidian: { session in
+                                        coordinator.archiveSessionToObsidian(session)
+                                    },
                                     onDelete: { id in
                                         coordinator.deleteSession(id: id)
                                     },
@@ -286,6 +289,15 @@ struct UnifiedCardView: View {
                         }
 
                         if !coordinator.messages.isEmpty {
+                            GlassHeaderIconButton(
+                                systemImage: coordinator.copiedFeedbackID == "header.archive" ? "checkmark" : "archivebox",
+                                helpText: "一键归档当前对话到 Obsidian",
+                                isActive: coordinator.copiedFeedbackID == "header.archive",
+                                tintColor: GlassTokens.orchidGlow
+                            ) {
+                                coordinator.archiveCurrentSessionToObsidian()
+                            }
+
                             GlassHeaderIconButton(
                                 systemImage: coordinator.copiedFeedbackID == "header.export" ? "checkmark" : "square.and.arrow.up",
                                 helpText: "复制当前对话为 Markdown",

@@ -19,20 +19,20 @@ let cardRect = CGRect(x: inset, y: inset, width: CGFloat(size) - inset * 2, heig
 let radius: CGFloat = 185
 let cardPath = CGPath(roundedRect: cardRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
-// Deep luminous glass backdrop gradient
+// Deep twilight-violet luminous glass backdrop gradient (Vesper)
 ctx.saveGState()
 ctx.addPath(cardPath)
 ctx.clip()
 
 let bgColors = [
-    CGColor(red: 0.08, green: 0.14, blue: 0.28, alpha: 1.0),
-    CGColor(red: 0.14, green: 0.30, blue: 0.58, alpha: 1.0),
-    CGColor(red: 0.22, green: 0.58, blue: 0.86, alpha: 1.0)
+    CGColor(red: 0.11, green: 0.06, blue: 0.24, alpha: 1.0),
+    CGColor(red: 0.28, green: 0.14, blue: 0.54, alpha: 1.0),
+    CGColor(red: 0.56, green: 0.36, blue: 0.92, alpha: 1.0)
 ] as CFArray
-let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.52, 1.0])!
+let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.50, 1.0])!
 ctx.drawLinearGradient(bgGrad, start: CGPoint(x: cardRect.minX, y: cardRect.minY), end: CGPoint(x: cardRect.maxX, y: cardRect.maxY), options: [])
 
-// Soft refracted optical bloom blobs
+// Soft refracted amethyst & lavender optical bloom blobs
 func drawRadialGlow(center: CGPoint, radius: CGFloat, color: CGColor) {
     let grad = CGGradient(
         colorsSpace: colorSpace,
@@ -42,15 +42,15 @@ func drawRadialGlow(center: CGPoint, radius: CGFloat, color: CGColor) {
     ctx.drawRadialGradient(grad, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
 }
 
-drawRadialGlow(center: CGPoint(x: 330, y: 740), radius: 340, color: CGColor(red: 0.55, green: 0.86, blue: 1.0, alpha: 0.55))
-drawRadialGlow(center: CGPoint(x: 720, y: 310), radius: 320, color: CGColor(red: 0.56, green: 0.45, blue: 0.98, alpha: 0.45))
-drawRadialGlow(center: CGPoint(x: 512, y: 520), radius: 260, color: CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.22))
+drawRadialGlow(center: CGPoint(x: 320, y: 745), radius: 360, color: CGColor(red: 0.78, green: 0.62, blue: 1.0, alpha: 0.62))
+drawRadialGlow(center: CGPoint(x: 730, y: 300), radius: 330, color: CGColor(red: 0.45, green: 0.24, blue: 0.88, alpha: 0.52))
+drawRadialGlow(center: CGPoint(x: 512, y: 515), radius: 260, color: CGColor(red: 0.96, green: 0.92, blue: 1.0, alpha: 0.26))
 
-// Central four-point optical glint star (translucent glass prism)
+// Central four-point twilight evening star (translucent silver-lilac glass prism)
 let cx: CGFloat = 512
 let cy: CGFloat = 512
-let outerR: CGFloat = 250
-let innerR: CGFloat = 68
+let outerR: CGFloat = 252
+let innerR: CGFloat = 66
 
 let star = CGMutablePath()
 star.move(to: CGPoint(x: cx, y: cy + outerR))
@@ -61,15 +61,15 @@ star.addQuadCurve(to: CGPoint(x: cx, y: cy + outerR), control: CGPoint(x: cx - i
 star.closeSubpath()
 
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: CGColor(red: 0.05, green: 0.16, blue: 0.36, alpha: 0.45))
+ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 38, color: CGColor(red: 0.14, green: 0.05, blue: 0.34, alpha: 0.52))
 ctx.addPath(star)
-ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.94))
+ctx.setFillColor(CGColor(red: 0.98, green: 0.96, blue: 1.0, alpha: 0.96))
 ctx.fillPath()
 ctx.restoreGState()
 
-// Secondary miniature glint dot
-let sx: CGFloat = 710
-let sy: CGFloat = 710
+// Secondary miniature twilight star
+let sx: CGFloat = 712
+let sy: CGFloat = 712
 let sOuter: CGFloat = 56
 let sInner: CGFloat = 15
 let smallStar = CGMutablePath()
@@ -80,12 +80,12 @@ smallStar.addQuadCurve(to: CGPoint(x: sx - sOuter, y: sy), control: CGPoint(x: s
 smallStar.addQuadCurve(to: CGPoint(x: sx, y: sy + sOuter), control: CGPoint(x: sx - sInner, y: sy + sInner))
 smallStar.closeSubpath()
 ctx.addPath(smallStar)
-ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.85))
+ctx.setFillColor(CGColor(red: 0.95, green: 0.90, blue: 1.0, alpha: 0.88))
 ctx.fillPath()
 
-// Specular top bevel along the glass card edge
+// Specular lavender bevel along the glass card edge
 ctx.addPath(cardPath)
-ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.42))
+ctx.setStrokeColor(CGColor(red: 0.90, green: 0.80, blue: 1.0, alpha: 0.48))
 ctx.setLineWidth(6)
 ctx.strokePath()
 ctx.restoreGState()

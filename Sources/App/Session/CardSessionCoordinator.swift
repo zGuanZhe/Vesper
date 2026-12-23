@@ -42,6 +42,8 @@ final class CardSessionCoordinator {
     var onRequestCaptureScreenForSend: (() async -> ImageAttachment?)?
     var onStreamingStateChanged: ((Bool) -> Void)?
     var onAssistantDelta: ((String) -> Void)?
+    var onCompanionMood: ((CompanionMood) -> Void)?
+    var onAssistantFinished: (() -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -49,6 +51,8 @@ final class CardSessionCoordinator {
     private var pendingContentDelta: String = ""
     private var pendingReasoningDelta: String = ""
     private var streamingMessageID: UUID?
+    private var moodFilter = CompanionMoodFilter()
+    private var lastDistilledSessionSignature: String?
 
     init(
         settingsStore: SettingsStore = .shared,
@@ -212,6 +216,35 @@ final class CardSessionCoordinator {
         copyToPasteboard(session.exportAsMarkdown(assistantName: name), feedbackKey: "history.export.\(session.id.uuidString)")
     }
 
+    func archiveCurrentSessionToObsidian() {
+        let current = makeSessionSnapshot()
+        archiveSessionToObsidian(current, feedbackKey: "header.archive")
+    }
+
+    func archiveSessionToObsidian(_ session: ConversationSession, feedbackKey: String? = nil) {
+        let dir = settingsStore.settings.obsidianArchiveDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dir.isEmpty else {
+            errorMessage = "请先在设置中填写 Obsidian 归档目录。"
+            return
+        }
+        let name = session.backend == .antigravity ? "Hiyori · AGY" : assistantDisplayName
+        do {
+            _ = try ObsidianArchiver.archive(session: session, assistantName: name, directoryPath: dir)
+            let key = feedbackKey ?? "history.archive.\(session.id.uuidString)"
+            copiedFeedbackID = key
+            feedbackTask?.cancel()
+            feedbackTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
+                if self?.copiedFeedbackID == key {
+                    self?.copiedFeedbackID = nil
+                }
+            }
+        } catch {
+            errorMessage = "归档到 Obsidian 失败：\(error.localizedDescription)"
+        }
+    }
+
     var isStreaming: Bool {
         phase == .streaming
     }
@@ -300,6 +333,7 @@ final class CardSessionCoordinator {
 
     func markHidden() {
         persistCurrentSession()
+        distillMemoryToAgySoulIfNeeded()
         if !isStreaming {
             phase = .hidden
         }
@@ -741,6 +775,7 @@ final class CardSessionCoordinator {
     func startNewConversation() {
         cancelStreamInternal()
         persistCurrentSession()
+        distillMemoryToAgySoulIfNeeded()
         resetSessionState()
         onRequestFocusComposer?()
     }
@@ -813,13 +848,21 @@ final class CardSessionCoordinator {
         streamingMessageID = targetID
         pendingContentDelta = ""
         pendingReasoningDelta = ""
+        moodFilter = CompanionMoodFilter()
         phase = .streaming
         onStreamingStateChanged?(true)
 
         let latestActionTag = history.last(where: { $0.role == .user })?.actionTag
         // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
         let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
-        let systemPrompt = PromptTemplates.systemPrompt(for: settingsStore.settings, actionTag: latestActionTag)
+        let soulSnapshot: AgySoulSnapshot? = (effectiveBackend == .openAICompatible && settingsStore.settings.syncAgySoulCard)
+            ? AgySoulBridge.loadSnapshot()
+            : nil
+        let systemPrompt = PromptTemplates.systemPrompt(
+            for: settingsStore.settings,
+            actionTag: latestActionTag,
+            soulSnapshot: soulSnapshot
+        )
         let fullMessages = (branchMetadata?.inheritedMessages ?? []) + history
         let containsImage = fullMessages.contains { msg in
             msg.parts.contains { part in
@@ -854,8 +897,14 @@ final class CardSessionCoordinator {
                         self.pendingReasoningDelta.append(contentsOf: delta)
                         self.scheduleFlush()
                     case .contentDelta(let delta):
-                        self.pendingContentDelta.append(contentsOf: delta)
-                        self.scheduleFlush()
+                        let filtered = self.moodFilter.push(delta)
+                        for mood in filtered.moods {
+                            self.onCompanionMood?(mood)
+                        }
+                        if !filtered.content.isEmpty {
+                            self.pendingContentDelta.append(contentsOf: filtered.content)
+                            self.scheduleFlush()
+                        }
                     case .externalSessionID(let cid):
                         if !cid.isEmpty {
                             self.externalSessionID = cid
@@ -868,6 +917,10 @@ final class CardSessionCoordinator {
                         break
                     }
                 }
+                let tail = self.moodFilter.finish()
+                if !tail.content.isEmpty {
+                    self.pendingContentDelta.append(contentsOf: tail.content)
+                }
                 self.flushBufferedDeltas()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                     self.messages[idx].isStreaming = false
@@ -875,8 +928,13 @@ final class CardSessionCoordinator {
                 self.streamingMessageID = nil
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
+                self.onAssistantFinished?()
                 self.persistCurrentSession()
             } catch let aiError as AIError where aiError == .cancelled {
+                let tail = self.moodFilter.finish()
+                if !tail.content.isEmpty {
+                    self.pendingContentDelta.append(contentsOf: tail.content)
+                }
                 self.flushBufferedDeltas()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                     self.messages[idx].isStreaming = false
@@ -884,6 +942,7 @@ final class CardSessionCoordinator {
                 self.streamingMessageID = nil
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
+                self.onAssistantFinished?()
                 self.persistCurrentSession()
             } catch {
                 self.flushBufferedDeltas()
@@ -993,6 +1052,52 @@ final class CardSessionCoordinator {
             let recent = await sessionStore.recent(limit: 30)
             await MainActor.run {
                 self.recentSessions = recent
+            }
+        }
+    }
+
+    /// Quietly distills genuinely memorable personal facts or shared moments from Fast Gateway
+    /// conversations and persists them into `agy-soul` via its official single-writer `memory-cli.mjs`.
+    private func distillMemoryToAgySoulIfNeeded() {
+        let cfg = settingsStore.settings
+        guard cfg.companionPersonaEnabled,
+              cfg.syncAgySoulCard,
+              cfg.companionMemoryEnabled,
+              sessionBackend == .openAICompatible,
+              AgySoulBridge.isMemoryCLIAvailable(),
+              let soul = AgySoulBridge.loadSnapshot(),
+              let transcript = AgySoulBridge.buildTranscript(from: messages) else {
+            return
+        }
+
+        let signature = "\(sessionID.uuidString)#\(messages.count)"
+        guard signature != lastDistilledSessionSignature else { return }
+        lastDistilledSessionSignature = signature
+
+        let provider = settingsStore.makeProvider()
+        let model = cfg.effectiveModel(forVision: false)
+        let charID = soul.characterID
+        let userID = soul.userID
+
+        Task.detached(priority: .utility) {
+            let req = ChatRequest(
+                model: model,
+                systemPrompt: AgySoulBridge.distillationSystemPrompt,
+                messages: [ConversationMessage(role: .user, displayText: transcript)]
+            )
+            var responseText = ""
+            do {
+                for try await event in provider.stream(request: req) {
+                    if case .contentDelta(let d) = event {
+                        responseText.append(contentsOf: d)
+                    }
+                }
+            } catch {
+                return
+            }
+            let distilled = AgySoulBridge.parseDistilledJSON(responseText)
+            if !distilled.isEmpty {
+                AgySoulBridge.persistViaCLI(distilled, characterID: charID, userID: userID)
             }
         }
     }

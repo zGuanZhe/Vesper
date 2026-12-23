@@ -39,21 +39,42 @@ public enum PromptTemplates {
     只输出译文正文，完整保留原有段落结构、代码、术语与大小写；不添加任何解释、引号、语气词、寒暄或前后缀。
     """
 
-    public static func effectiveSystemPrompt(for settings: AppSettings) -> String {
+    public static let companionMoodProtocolNote = """
+    神态提示（可选、克制使用）：仅当情绪明显变化时，可在回复最开头加一个标签 `[mood:gentle]` / `[mood:blush]` / `[mood:star]` / `[mood:curious]` / `[mood:tears]`，系统会自动剥离并同步表情；普通问答不必每句都加。
+    """
+
+    public static func effectiveSystemPrompt(
+        for settings: AppSettings,
+        soulSnapshot: AgySoulSnapshot? = nil
+    ) -> String {
         let trimmed = settings.systemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             return systemPrompt(override: trimmed)
         }
-        return settings.companionPersonaEnabled ? hiyoriCompanionSystemPrompt : defaultSystemPrompt
+        guard settings.companionPersonaEnabled else {
+            return defaultSystemPrompt
+        }
+        if settings.syncAgySoulCard, let soulSnapshot {
+            return soulSnapshot.renderCompactSystemPrompt(includeMemory: settings.companionMemoryEnabled)
+        }
+        return hiyoriCompanionSystemPrompt
     }
 
     /// Selects the system prompt for a turn. Translation tasks strictly bypass companion/custom
-    /// personas so daily translation output is never polluted by character phrasing.
-    public static func systemPrompt(for settings: AppSettings, actionTag: String?) -> String {
+    /// personas, mood tags, and memories so daily translation output is never polluted.
+    public static func systemPrompt(
+        for settings: AppSettings,
+        actionTag: String?,
+        soulSnapshot: AgySoulSnapshot? = nil
+    ) -> String {
         if actionTag == "translate" {
             return translationSystemPrompt
         }
-        return effectiveSystemPrompt(for: settings)
+        var base = effectiveSystemPrompt(for: settings, soulSnapshot: soulSnapshot)
+        if settings.companionPersonaEnabled {
+            base += "\n\n" + companionMoodProtocolNote
+        }
+        return base
     }
 
     public static func isPredominantlyCJK(_ text: String) -> Bool {

@@ -182,6 +182,34 @@ struct SettingsView: View {
             }
             .disabled(!settingsStore.settings.companionEnabled)
 
+            Section("统一灵魂与记忆（复用 agy-soul）") {
+                let soul = AgySoulBridge.loadSnapshot()
+                let cliOK = AgySoulBridge.isMemoryCLIAvailable()
+
+                Toggle("热同步本地 agy-soul 角色卡与用户卡", isOn: $settingsStore.settings.syncAgySoulCard)
+                Toggle("对话结束后克制提炼记忆写回 agy-soul", isOn: $settingsStore.settings.companionMemoryEnabled)
+                    .disabled(!settingsStore.settings.syncAgySoulCard)
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(soul != nil ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                        .frame(width: 7, height: 7)
+                    if let soul {
+                        Text("已同步：\(soul.characterName) × \(soul.userName)（手账 \(soul.recentJournals.count) 条 · \(cliOK ? "CLI 可写回" : "仅只读")）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("未检测到 ~/.gemini/config/agy-soul，将使用内置人设")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                TextField("Obsidian 对话归档目录", text: $settingsStore.settings.obsidianArchiveDirectory, prompt: Text("~/Obsidian/Note/AIcowork/Vesper归档"))
+                    .textFieldStyle(.roundedBorder)
+            }
+
             Section("Live2D 模型包") {
                 HStack(spacing: 8) {
                     Circle()

@@ -41,6 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace.onCompanionSpeechDelta = { [weak self] delta in
             self?.companion.handleAssistantDelta(delta)
         }
+        workspace.onCompanionMood = { [weak self] mood in
+            self?.companion.triggerMood(mood)
+        }
+        workspace.onCompanionNudge = { [weak self] kind in
+            self?.companion.nudge(kind)
+        }
         workspace.onCardVisibilityChanged = { [weak self] isOpen in
             self?.companion.setChatVisible(isOpen)
         }

@@ -425,4 +425,150 @@ struct VesperCoreTests {
         #expect(md.contains("agy-cid-42"))
         #expect(md.contains("### Hiyori · AGY"))
     }
+
+    @Test("CompanionMoodFilter strips split mood tags without leaking or breaking ordinary brackets")
+    func moodFilterStreaming() {
+        var filter = CompanionMoodFilter()
+        let c1 = filter.push("[mo")
+        #expect(c1.content.isEmpty)
+        #expect(c1.moods.isEmpty)
+
+        let c2 = filter.push("od:blush] 欸嘿～")
+        #expect(c2.moods == [.blush])
+        #expect(c2.content == "欸嘿～")
+
+        let c3 = filter.push("看 [数组] 和 [1] 都没问题")
+        #expect(c3.moods.isEmpty)
+        #expect(c3.content == "看 [数组] 和 [1] 都没问题")
+
+        let tail = filter.finish()
+        #expect(tail.content.isEmpty)
+    }
+
+    @Test("AgySoulBridge reads bindings, frontmatter cards, and agy-soul memories")
+    func agySoulBridgeLoading() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-soul-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("characters"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("users"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("memories/shared"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("memories/pairs/hiyori__guan"), withIntermediateDirectories: true)
+
+        let bindings = #"{"version":1,"global":{"characterId":"hiyori","userId":"guan","mode":"companion"}}"#
+        try Data(bindings.utf8).write(to: root.appendingPathComponent("bindings.json"))
+
+        let charMD = """
+        ---
+        id: "hiyori"
+        name: "Hiyori"
+        ---
+
+        # Persona: {{char}}
+
+        你是 {{char}}，安静守在 {{user}} 身边。
+
+        ## 三、声线校准示范
+        这部分在紧凑版中应被裁掉。
+        """
+        try Data(charMD.utf8).write(to: root.appendingPathComponent("characters/hiyori.md"))
+
+        let userMD = """
+        ---
+        id: "guan"
+        name: "观"
+        ---
+
+        - 喜欢精益求精与高视角架构。
+        """
+        try Data(userMD.utf8).write(to: root.appendingPathComponent("users/guan.md"))
+
+        try Data("偏好纯紫系液态玻璃界面。".utf8).write(to: root.appendingPathComponent("memories/shared/guan.md"))
+        try Data("我们约定优先复用成熟开源方案。".utf8).write(to: root.appendingPathComponent("memories/pairs/hiyori__guan/core.md"))
+
+        let journalMD = """
+        <!-- soul-entry id="e1" date="2026-12-23" tags="vesper" -->
+        今天一起把 Vesper 的 Live2D 物理管线修顺了。
+        ---
+        <!-- soul-entry id="e2" date="2026-12-23" tags="design" -->
+        聊好了偏克制的伴侣路线。
+        """
+        try Data(journalMD.utf8).write(to: root.appendingPathComponent("memories/pairs/hiyori__guan/journal.md"))
+
+        let snapshot = try #require(AgySoulBridge.loadSnapshot(from: root))
+        #expect(snapshot.characterName == "Hiyori")
+        #expect(snapshot.userName == "观")
+        #expect(snapshot.recentJournals.count == 2)
+
+        let compact = snapshot.renderCompactSystemPrompt(includeMemory: true)
+        #expect(compact.contains("你是 Hiyori，安静守在 观 身边。"))
+        #expect(compact.contains("关于 观"))
+        #expect(compact.contains("偏好纯紫系液态玻璃界面"))
+        #expect(compact.contains("聊好了偏克制的伴侣路线"))
+        #expect(!compact.contains("这部分在紧凑版中应被裁掉"))
+    }
+
+    @Test("AgySoulBridge parses distilled JSON and ignores empty/trivial turns")
+    func agySoulDistillationParsing() {
+        let fenced = """
+        ```json
+        {"shared":"偏好纯紫系原生 Swift 桌面应用","core":"倾向优先复用成熟开源项目","journal":"今天一起定了 Vesper 伴侣的克制路线。","tags":["vesper","architecture"]}
+        ```
+        """
+        let parsed = AgySoulBridge.parseDistilledJSON(fenced)
+        #expect(parsed.sharedFactAppend?.contains("纯紫系") == true)
+        #expect(parsed.coreImpressionAppend?.contains("开源项目") == true)
+        #expect(parsed.journalTags == ["vesper", "architecture"])
+
+        #expect(AgySoulBridge.parseDistilledJSON("{}").isEmpty)
+        #expect(AgySoulBridge.parseDistilledJSON("nothing to store").isEmpty)
+    }
+
+    @Test("PromptTemplates strictly isolates translation from agy-soul card, mood tags, and memories")
+    func translationIsolationWithMemoryAndSoul() {
+        let settings = AppSettings(companionPersonaEnabled: true, syncAgySoulCard: true, companionMemoryEnabled: true)
+        let soul = AgySoulSnapshot(
+            characterID: "hiyori",
+            userID: "guan",
+            characterName: "Hiyori",
+            userName: "观",
+            characterBody: "你是 {{char}}，陪伴 {{user}}。",
+            userBody: "偏好精炼",
+            sharedFacts: "喜欢安静的书卷感",
+            dataDirectory: "/tmp"
+        )
+
+        let chatPrompt = PromptTemplates.systemPrompt(for: settings, actionTag: nil, soulSnapshot: soul)
+        #expect(chatPrompt.contains("陪伴 观"))
+        #expect(chatPrompt.contains("[mood:blush]"))
+        #expect(chatPrompt.contains("喜欢安静的书卷感"))
+
+        let translatePrompt = PromptTemplates.systemPrompt(for: settings, actionTag: "translate", soulSnapshot: soul)
+        #expect(translatePrompt == PromptTemplates.translationSystemPrompt)
+        #expect(!translatePrompt.contains("Hiyori"))
+        #expect(!translatePrompt.contains("[mood:"))
+        #expect(!translatePrompt.contains("喜欢安静"))
+    }
+
+    @Test("ObsidianArchiver writes clean YAML-frontmatted Markdown note")
+    func obsidianArchiveWrite() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-obsidian-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let session = ConversationSession(
+            messages: [
+                ConversationMessage(role: .user, displayText: "Vesper 伴侣架构讨论"),
+                ConversationMessage(role: .assistant, displayText: "分阶段稳步推进最干净。")
+            ],
+            backend: .openAICompatible,
+            modelID: "deepseek-v4.1-flash"
+        )
+        let fileURL = try ObsidianArchiver.archive(session: session, assistantName: "Hiyori", directoryPath: tmpDir.path)
+        let content = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(content.contains("type: vesper-archive"))
+        #expect(content.contains("# Vesper 伴侣架构讨论"))
+        #expect(content.contains("### Hiyori"))
+    }
 }

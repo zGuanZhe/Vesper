@@ -57,11 +57,15 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var antigravityModel: String
     public var antigravityMode: String
     public var antigravityWorkingDirectory: String
+    public var syncAgySoulCard: Bool
+    public var companionMemoryEnabled: Bool
+    public var obsidianArchiveDirectory: String
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
     public static let defaultModelID = "deepseek-v4.1-flash"
     public static let defaultAntigravityBinary = "/opt/homebrew/bin/agy"
     public static let defaultAntigravityModel = "Gemini Neon (Medium)"
+    public static let defaultObsidianArchiveDirectory = "~/Obsidian/Note/AIcowork/Vesper归档"
 
     public init(
         baseURL: String = AppSettings.defaultBaseURL,
@@ -89,7 +93,10 @@ public struct AppSettings: Sendable, Codable, Equatable {
         antigravityBinaryPath: String = AppSettings.defaultAntigravityBinary,
         antigravityModel: String = AppSettings.defaultAntigravityModel,
         antigravityMode: String = "auto",
-        antigravityWorkingDirectory: String = ""
+        antigravityWorkingDirectory: String = "",
+        syncAgySoulCard: Bool = true,
+        companionMemoryEnabled: Bool = true,
+        obsidianArchiveDirectory: String = AppSettings.defaultObsidianArchiveDirectory
     ) {
         self.baseURL = baseURL
         self.defaultModel = defaultModel
@@ -117,6 +124,9 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.antigravityModel = antigravityModel
         self.antigravityMode = antigravityMode
         self.antigravityWorkingDirectory = antigravityWorkingDirectory
+        self.syncAgySoulCard = syncAgySoulCard
+        self.companionMemoryEnabled = companionMemoryEnabled
+        self.obsidianArchiveDirectory = obsidianArchiveDirectory
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,6 +157,9 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.antigravityModel = try c.decodeIfPresent(String.self, forKey: .antigravityModel) ?? Self.defaultAntigravityModel
         self.antigravityMode = try c.decodeIfPresent(String.self, forKey: .antigravityMode) ?? "auto"
         self.antigravityWorkingDirectory = try c.decodeIfPresent(String.self, forKey: .antigravityWorkingDirectory) ?? ""
+        self.syncAgySoulCard = try c.decodeIfPresent(Bool.self, forKey: .syncAgySoulCard) ?? true
+        self.companionMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionMemoryEnabled) ?? true
+        self.obsidianArchiveDirectory = try c.decodeIfPresent(String.self, forKey: .obsidianArchiveDirectory) ?? Self.defaultObsidianArchiveDirectory
     }
 
     public func effectiveModel(forVision: Bool) -> String {

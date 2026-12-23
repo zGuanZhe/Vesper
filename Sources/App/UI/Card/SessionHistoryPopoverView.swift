@@ -10,6 +10,7 @@ struct SessionHistoryPopoverView: View {
     let onSelect: (ConversationSession) -> Void
     let onTogglePin: (ConversationSession) -> Void
     let onExportMarkdown: (ConversationSession) -> Void
+    let onArchiveObsidian: (ConversationSession) -> Void
     let onDelete: (UUID) -> Void
     let onClearUnpinned: () -> Void
 
@@ -88,9 +89,11 @@ struct SessionHistoryPopoverView: View {
                                 session: session,
                                 isActive: session.id == activeSessionID,
                                 isExported: copiedFeedbackID == "history.export.\(session.id.uuidString)",
+                                isArchived: copiedFeedbackID == "history.archive.\(session.id.uuidString)",
                                 onSelect: { onSelect(session) },
                                 onTogglePin: { onTogglePin(session) },
                                 onExportMarkdown: { onExportMarkdown(session) },
+                                onArchiveObsidian: { onArchiveObsidian(session) },
                                 onDelete: { onDelete(session.id) }
                             )
                         }
@@ -146,9 +149,11 @@ private struct SessionRowView: View {
     let session: ConversationSession
     let isActive: Bool
     let isExported: Bool
+    let isArchived: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
     let onExportMarkdown: () -> Void
+    let onArchiveObsidian: () -> Void
     let onDelete: () -> Void
 
     @State private var isHovering = false
@@ -201,7 +206,7 @@ private struct SessionRowView: View {
             }
             .buttonStyle(.plain)
 
-            if isHovering || isExported {
+            if isHovering || isExported || isArchived {
                 HStack(spacing: 2) {
                     Button(action: onTogglePin) {
                         Image(systemName: session.isPinned ? "pin.slash" : "pin")
@@ -211,6 +216,15 @@ private struct SessionRowView: View {
                     }
                     .buttonStyle(.plain)
                     .help(session.isPinned ? "取消置顶" : "置顶会话")
+
+                    Button(action: onArchiveObsidian) {
+                        Image(systemName: isArchived ? "checkmark" : "archivebox")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(isArchived ? GlassTokens.orchidGlow : .secondary)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help("归档到 Obsidian")
 
                     Button(action: onExportMarkdown) {
                         Image(systemName: isExported ? "checkmark" : "square.and.arrow.up")

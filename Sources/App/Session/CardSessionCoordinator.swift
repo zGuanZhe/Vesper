@@ -855,6 +855,10 @@ final class CardSessionCoordinator {
         let latestActionTag = history.last(where: { $0.role == .user })?.actionTag
         // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
         let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
+        if latestActionTag != "translate" && settingsStore.settings.companionPersonaEnabled {
+            // Subtle thoughtful head-tilt while waiting for the first tokens or reasoning.
+            onCompanionMood?(.curious)
+        }
         let soulSnapshot: AgySoulSnapshot? = (effectiveBackend == .openAICompatible && settingsStore.settings.syncAgySoulCard)
             ? AgySoulBridge.loadSnapshot()
             : nil

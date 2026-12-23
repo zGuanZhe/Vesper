@@ -194,6 +194,8 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         // Pre-physics values drive updateFocus(); post-physics values override PhysicsSetting15 in beforeModelUpdate.
         let activeMood = "gentle";
         let moodResetTimer = null;
+        let isMoodLocked = false;
+        let nextAmbientMoodAt = performance.now() + 42000 + Math.random() * 28000;
         let moodCur = {
           tilt: 0, pitch: 0, yaw: 0, smile: 0.36, mouthOpen: 0,
           mouthZ: 0, mouthPress: 0, mouthFunnel: 0, cheekPuff: 0,
@@ -214,7 +216,7 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           blush:   { tilt:  9.0, pitch:  -5.5, yaw:   6.0, smile:  0.50, mouthOpen: 0.04, mouthZ: -0.22, mouthPress:  0.35, mouthFunnel: 0.20, cheekPuff: 0.18, eyeCeiling: 0.94, eyeOffX: 0.38, eyeOffY: -0.30, browLY:  0.35, browRY:  0.35, browLA: -0.45, browRA: -0.45, eyeSmile:  0.30, blush: 1.00, shadow: 0.00, star: 0.00, tears: 0.00 },
           pout:    { tilt: 10.5, pitch:  -2.0, yaw: -12.0, smile: -0.92, mouthOpen: 0.00, mouthZ: -0.42, mouthPress: -0.75, mouthFunnel: 0.55, cheekPuff: 1.00, eyeCeiling: 0.92, eyeOffX: 0.65, eyeOffY:  0.08, browLY: -0.55, browRY: -0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.35, blush: 0.68, shadow: 0.00, star: 0.00, tears: 0.00 },
           star:    { tilt: -5.0, pitch:   7.0, yaw:   0.0, smile:  0.95, mouthOpen: 0.44, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.30, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.12, browLY:  0.90, browRY:  0.90, browLA:  0.60, browRA:  0.60, eyeSmile:  0.40, blush: 0.40, shadow: 0.00, star: 1.00, tears: 0.00 },
-          curious: { tilt: 17.5, pitch:   4.5, yaw:   5.5, smile: -0.18, mouthOpen: 0.08, mouthZ:  0.45, mouthPress:  0.25, mouthFunnel: 0.78, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.58, eyeOffY:  0.52, browLY:  0.78, browRY: -0.35, browLA:  0.50, browRA: -0.35, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          curious: { tilt: 16.5, pitch:   4.0, yaw:   5.0, smile: -0.16, mouthOpen: 0.08, mouthZ:  0.42, mouthPress:  0.22, mouthFunnel: 0.72, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.56, eyeOffY:  0.50, browLY:  0.28, browRY:  0.22, browLA:  0.16, browRA:  0.12, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
           shadow:  { tilt:  0.0, pitch:  -8.0, yaw:   0.0, smile:  0.44, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 0.86, eyeOffX: 0.00, eyeOffY:  0.22, browLY: -0.45, browRY: -0.45, browLA: -0.30, browRA: -0.30, eyeSmile: -0.45, blush: 0.00, shadow: 1.00, star: 0.00, tears: 0.00 },
           tears:   { tilt: -5.5, pitch:  -7.0, yaw:   0.0, smile: -0.55, mouthOpen: 0.14, mouthZ:  0.00, mouthPress: -0.35, mouthFunnel: 0.35, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY: -0.22, browLY:  0.55, browRY:  0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.20, blush: 0.32, shadow: 0.00, star: 0.00, tears: 1.00 },
           sleepy:  { tilt:  8.0, pitch: -11.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.18, shadow: 0.00, star: 0.00, tears: 0.00 }
@@ -280,6 +282,14 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const now = performance.now();
           const dt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.05);
           lastFrameTime = now;
+
+          // Restrained ambient micro-mood pulse while quietly accompanying on desktop (never during audition lock, chat, or deep idle).
+          if (!isStreaming && !isMoodLocked && activeMood === "gentle" && idleSeconds < 300 && now >= nextAmbientMoodAt) {
+            nextAmbientMoodAt = now + 44000 + Math.random() * 34000;
+            const pick = Math.random() < 0.60 ? "curious" : "happy";
+            const dur = pick === "curious" ? 3200 : 2400;
+            window.vesperPet.setMood(pick, dur);
+          }
 
           // Smooth mood posture & facial contour interpolation.
           const preset = moodPresets[activeMood] || moodPresets.gentle;
@@ -508,6 +518,7 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             }
             const key = moodPresets[mood] ? mood : "gentle";
             activeMood = key;
+            isMoodLocked = (key !== "gentle" && durationMs === 0);
             if (key !== "gentle" && durationMs > 0) {
               moodResetTimer = setTimeout(() => {
                 activeMood = "gentle";

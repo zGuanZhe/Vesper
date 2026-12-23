@@ -31,6 +31,9 @@ final class CompanionPetController: NSObject {
     private var lastLocalActivityTime: CFTimeInterval = CACurrentMediaTime()
     private var hasSentGaze: Bool = false
     private var lastIdlePushTime: CFTimeInterval = 0
+    private var recentReplyBuffer: String = ""
+    private var explicitMoodSeenInTurn: Bool = false
+    private var lastInferredMood: CompanionMood?
     private var activeModelDirectoryURL: URL
     private var isChatOpen: Bool = false
     private var isFadedForMouse: Bool = false
@@ -285,6 +288,9 @@ final class CompanionPetController: NSObject {
     func setStreaming(_ streaming: Bool) {
         if streaming {
             lastLocalActivityTime = CACurrentMediaTime()
+            recentReplyBuffer = ""
+            explicitMoodSeenInTurn = false
+            lastInferredMood = nil
         }
         guard isLoaded, let webView = panel?.webView else { return }
         webView.evaluateJavaScript("window.vesperPet?.setStreaming(\(streaming ? "true" : "false"));", completionHandler: nil)
@@ -296,13 +302,24 @@ final class CompanionPetController: NSObject {
         let intensity = min(0.95, 0.55 + Double(min(delta.count, 14)) * 0.03)
         webView.evaluateJavaScript("window.vesperPet?.pulseSpeech(\(String(format: "%.2f", intensity)));", completionHandler: nil)
 
-        if let expr = CompanionAnchorLayout.inferExpression(from: delta),
-           availableExpressions.contains(expr) {
-            triggerExpression(expr, durationMs: 4200)
+        // Accumulate rolling text so 1-2 char SSE chunks reliably trigger semantic moods
+        // across both Fast Gateway and Antigravity streams.
+        recentReplyBuffer.append(delta)
+        if recentReplyBuffer.count > 220 {
+            recentReplyBuffer = String(recentReplyBuffer.suffix(180))
+        }
+        if !explicitMoodSeenInTurn,
+           let mood = CompanionAnchorLayout.inferMood(from: recentReplyBuffer),
+           mood != lastInferredMood {
+            lastInferredMood = mood
+            triggerMood(mood, durationMs: 5600, isExplicit: false)
         }
     }
 
-    func triggerMood(_ mood: CompanionMood, durationMs: Int = 5200) {
+    func triggerMood(_ mood: CompanionMood, durationMs: Int = 5200, isExplicit: Bool = true) {
+        if isExplicit && mood != .gentle && mood != .curious {
+            explicitMoodSeenInTurn = true
+        }
         guard isLoaded, let webView = panel?.webView else { return }
         webView.evaluateJavaScript("window.vesperPet?.setMood('\(mood.rawValue)', \(durationMs));", completionHandler: nil)
     }

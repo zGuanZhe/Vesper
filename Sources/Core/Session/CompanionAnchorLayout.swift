@@ -88,26 +88,41 @@ public enum CompanionAnchorLayout {
         return CGRect(x: newX, y: newY, width: targetSize.width, height: targetSize.height)
     }
 
+    /// Infers a restrained `CompanionMood` from accumulated recent assistant text so both
+    /// OpenAI-compatible and Antigravity streams trigger natural expressions even without `[mood:]` tags.
+    public static func inferMood(from text: String) -> CompanionMood? {
+        guard !text.isEmpty else { return nil }
+        let tail = text.count > 160 ? String(text.suffix(160)) : text
+        if tail.contains("吃醋") || tail.contains("补偿") || tail.contains("鼓脸") || tail.contains("不许") || tail.contains("别的助手") {
+            return .pout
+        }
+        if tail.contains("死规矩") || tail.contains("强迫") || tail.contains("别扭") || tail.contains("没必要") || tail.contains("不合理") {
+            return .shadow
+        }
+        if tail.contains("欸嘿") || tail.contains("好开心") || tail.contains("真好呢") || tail.contains("跑绿了") || tail.contains("搞定") {
+            return .happy
+        }
+        if tail.contains("嘿嘿") || tail.contains("不好意思") || tail.contains("害羞") || tail.contains("脸红") {
+            return .blush
+        }
+        if tail.contains("太好了") || tail.contains("真不错") || tail.contains("好厉害") || tail.contains("惊喜") || tail.contains("眼前一亮") {
+            return .star
+        }
+        if tail.contains("抱歉") || tail.contains("委屈") || tail.contains("心疼") || tail.contains("辛苦啰") {
+            return .tears
+        }
+        if tail.contains("呜姆") || tail.contains("奇怪") || tail.contains("原来如此") || tail.contains("仔细看看") {
+            return .curious
+        }
+        if tail.contains("犯困") || tail.contains("打盹") || tail.contains("晚安") || tail.contains("早点睡") {
+            return .sleepy
+        }
+        return nil
+    }
+
     /// Infers an optional gentle Live2D expression name matching the bundled Hiyori soul expressions
     /// (`happy`, `blush`, `pout`, `star_eye`, `tears`, `shadow`) from recent assistant reply text.
     public static func inferExpression(from text: String) -> String? {
-        guard !text.isEmpty else { return nil }
-        let tail = text.count > 120 ? String(text.suffix(120)) : text
-        if tail.contains("吃醋") || tail.contains("补偿") || tail.contains("鼓脸") || tail.contains("不许") {
-            return "pout"
-        }
-        if tail.contains("欸嘿") || tail.contains("好开心") || tail.contains("真好呢") {
-            return "happy"
-        }
-        if tail.contains("嘿嘿") || tail.contains("不好意思") || tail.contains("害羞") {
-            return "blush"
-        }
-        if tail.contains("太好了") || tail.contains("真不错") || tail.contains("好厉害") || tail.contains("惊喜") {
-            return "star_eye"
-        }
-        if tail.contains("抱歉") || tail.contains("委屈") || tail.contains("心疼") || tail.contains("辛苦啰") {
-            return "tears"
-        }
-        return nil
+        inferMood(from: text)?.live2DExpressionName
     }
 }

@@ -325,6 +325,9 @@ struct VesperCoreTests {
         #expect(CompanionAnchorLayout.inferExpression(from: "太好了，一次就跑通了呢") == "star_eye")
         #expect(CompanionAnchorLayout.inferExpression(from: "辛苦啰，稍微歇一下吧") == "tears")
         #expect(CompanionAnchorLayout.inferExpression(from: "普通的技术说明") == nil)
+        #expect(CompanionAnchorLayout.inferMood(from: "呜姆……我再仔细看看这段") == .curious)
+        #expect(CompanionAnchorLayout.inferMood(from: "没必要为了死规矩把自己弄这么别扭") == .shadow)
+        #expect(CompanionAnchorLayout.inferMood(from: "有点犯困了，早点睡吧") == .sleepy)
     }
 
     @Test("PromptTemplates strictly isolates translation prompts from companion persona")

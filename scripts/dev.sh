@@ -37,7 +37,7 @@ if command -v xcbeautify >/dev/null 2>&1; then
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
-    CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
+    CODE_SIGN_IDENTITY="-" \
     CODE_SIGNING_ALLOWED=YES \
     | xcbeautify
 else
@@ -47,7 +47,7 @@ else
     -configuration Debug \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
-    CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
+    CODE_SIGN_IDENTITY="-" \
     CODE_SIGNING_ALLOWED=YES \
     -quiet
 fi
@@ -67,7 +67,13 @@ if [[ "${SIGN_IDENTITY}" != "-" ]]; then
   if [[ -d "${APP_DST}/Contents/Frameworks/VesperCore.framework" ]]; then
     codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${APP_DST}/Contents/Frameworks/VesperCore.framework"
   fi
+  shopt -s nullglob
+  for dylib in "${APP_DST}/Contents/MacOS/"*.dylib; do
+    codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${dylib}"
+  done
+  shopt -u nullglob
   codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ROOT_DIR}/Sources/App/Vesper.entitlements" --timestamp=none "${APP_DST}"
+  codesign --verify --deep --strict "${APP_DST}"
 fi
 
 open "${APP_DST}"

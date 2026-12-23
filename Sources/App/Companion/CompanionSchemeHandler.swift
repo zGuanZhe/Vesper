@@ -402,6 +402,19 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           }
         }
 
+        async function waitCoreReady() {
+          for (let i = 0; i < 40; i++) {
+            if (window.Live2DCubismCore && window.Live2DCubismCore.Moc) {
+              try {
+                window.Live2DCubismCore.Version.csmGetVersion();
+                return true;
+              } catch (_) {}
+            }
+            await new Promise(r => setTimeout(r, 40));
+          }
+          return true;
+        }
+
         async function loadModel(modelUrl) {
           try {
             await waitCoreReady();

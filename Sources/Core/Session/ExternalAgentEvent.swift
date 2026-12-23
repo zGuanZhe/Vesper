@@ -168,16 +168,16 @@ public extension AffectiveStateEngine {
             let mood: CompanionMood
             if isFailure {
                 if let titleText {
-                    message = "\(sourceName) 那边「\(titleText)」遇到点状况停住了，点我切回去看看吧。"
+                    message = "\(sourceName) 那边「\(titleText)」好像卡住停下来了呢……要去看看吗？"
                 } else {
-                    message = "\(sourceName) 那边的任务好像卡住停下来了，点我切回去看看吧。"
+                    message = "\(sourceName) 那边的任务好像遇到点小状况停住了呢。"
                 }
                 mood = .tears
             } else {
                 if let titleText {
-                    message = "\(sourceName) 那边「\(titleText)」跑完啦，欸嘿～点我就能切回去看喔。"
+                    message = "\(sourceName) 那边「\(titleText)」跑完啦，欸嘿～"
                 } else {
-                    message = "\(sourceName) 那边的任务跑完啦，欸嘿～点我直接切回去看结果喔。"
+                    message = "\(sourceName) 那边的任务跑完啦，欸嘿～"
                 }
                 mood = .star
             }
@@ -187,6 +187,7 @@ public extension AffectiveStateEngine {
                 message: message,
                 mood: mood,
                 displayDuration: 6.8,
+                followUpHint: titleText.map { "刚才 \(sourceName) 那边的「\($0)」已经跑完啦，我们接着聊？" },
                 targetBundleID: targetBundle,
                 sourceLabel: sourceName
             )

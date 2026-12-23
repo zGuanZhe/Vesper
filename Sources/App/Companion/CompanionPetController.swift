@@ -19,6 +19,7 @@ final class CompanionPetController: NSObject {
     private(set) var statusMessage: String = "准备加载桌面伴侣…"
 
     var onCompanionMoved: ((NSRect) -> Void)?
+    var onTapCompanion: (() -> Void)?
 
     private var panel: CompanionPetPanel?
     private var schemeHandler: CompanionSchemeHandler?
@@ -37,6 +38,7 @@ final class CompanionPetController: NSObject {
     private var pendingAffectiveBaseline: AffectiveLive2DBaseline?
     private var activeModelDirectoryURL: URL
     private var isChatOpen: Bool = false
+    private var isWhisperVisible: Bool = false
     private var isFadedForMouse: Bool = false
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
@@ -142,6 +144,14 @@ final class CompanionPetController: NSObject {
 
     func setChatVisible(_ open: Bool) {
         isChatOpen = open
+        updateProximityFade(for: NSEvent.mouseLocation)
+    }
+
+    /// While a whisper bubble is active, keep Hiyori visible and allow a single click on her
+    /// to gently dismiss the reminder bubble; restore full click-through as soon as it closes.
+    func setWhisperVisible(_ visible: Bool) {
+        isWhisperVisible = visible
+        panel?.setTapToDismissActive(visible)
         updateProximityFade(for: NSEvent.mouseLocation)
     }
 
@@ -370,6 +380,10 @@ final class CompanionPetController: NSObject {
 
         let initialRect = bottomLeftCornerRect()
         let newPanel = CompanionPetPanel(contentRect: initialRect, webConfiguration: config)
+        newPanel.onTapCompanion = { [weak self] in
+            self?.onTapCompanion?()
+        }
+        newPanel.setTapToDismissActive(isWhisperVisible)
 
         if let stageURL = URL(string: "\(CompanionSchemeHandler.scheme)://app/stage.html") {
             newPanel.webView.load(URLRequest(url: stageURL))
@@ -512,7 +526,7 @@ final class CompanionPetController: NSObject {
     private func updateProximityFade(for mouse: NSPoint) {
         guard let panel, panel.isVisible else { return }
         let proximityZone = panel.frame.insetBy(dx: -16, dy: -16)
-        let shouldFade = !isChatOpen && proximityZone.contains(mouse)
+        let shouldFade = !isChatOpen && !isWhisperVisible && proximityZone.contains(mouse)
         guard shouldFade != isFadedForMouse else { return }
         isFadedForMouse = shouldFade
 

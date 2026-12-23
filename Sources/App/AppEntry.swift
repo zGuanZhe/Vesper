@@ -70,9 +70,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.workspace.companionDidMove(to: headFrame)
             self?.whisperController.reposition(above: headFrame)
         }
+        companion.onTapCompanion = { [weak self] in
+            guard let self, self.whisperController.isShowingWhisper else { return }
+            self.whisperController.dismiss(animated: true)
+            self.companion.nudge("attentive")
+        }
 
         whisperController.onTapWhisper = { [weak self] whisper in
             self?.handleTapWhisper(whisper)
+        }
+        whisperController.onJumpToExternalApp = { [weak self] bundleID in
+            self?.activateExternalApp(bundleID: bundleID)
+        }
+        whisperController.onVisibilityChanged = { [weak self] visible in
+            self?.companion.setWhisperVisible(visible)
         }
 
         ambientMonitor.onWakeReturn = { [weak self] awaySeconds in
@@ -187,12 +198,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleTapWhisper(_ whisper: CompanionWhisper) {
-        if let bundleID = whisper.targetBundleID, !bundleID.isEmpty,
-           let targetApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) {
-            targetApp.activate(options: [.activateAllWindows])
+        workspace.openPrimaryFromWhisper(followUpHint: whisper.followUpHint)
+    }
+
+    private func activateExternalApp(bundleID: String) {
+        guard !bundleID.isEmpty,
+              let targetApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) else {
             return
         }
-        workspace.openPrimaryFromWhisper(followUpHint: whisper.followUpHint)
+        targetApp.activate(options: [.activateAllWindows])
     }
 
     private func handleExternalAgentEvent(_ event: ExternalAgentEvent) {

@@ -672,4 +672,90 @@ struct VesperCoreTests {
         #expect(AmbientAppCategory.classify(bundleIdentifier: "com.colliderli.iina") == .media)
         #expect(AmbientAppCategory.classify(bundleIdentifier: "com.tencent.xinWeChat") == .communication)
     }
+
+    @Test("ExternalAgentEvent decodes JS ISO-8601 timestamps and routes foreground/background reactions cleanly")
+    func externalAgentEventRouting() throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let json = """
+        {
+          "id": "evt-123",
+          "source": "antigravity",
+          "surface": "desktop",
+          "kind": "turn_completed",
+          "conversationId": "conv-abc",
+          "taskTitle": "重构 Vesper 任务桥接",
+          "durationSeconds": 24.5,
+          "bundleIdentifier": "com.google.antigravity",
+          "timestamp": "\(iso.string(from: now))"
+        }
+        """
+        let event = try #require(ExternalAgentEvent.decode(from: Data(json.utf8)))
+        #expect(event.source == .antigravity)
+        #expect(event.kind == .turnCompleted)
+
+        let engine = AffectiveStateEngine()
+        let calm = AmbientFlowContext(frontmostCategory: .browsing, idleSeconds: 15)
+
+        // Already staring at Antigravity Desktop -> subtle mood only, zero redundant popup.
+        let fg = engine.evaluateExternalAgentEvent(
+            event,
+            frontmostBundleID: "com.google.antigravity",
+            isVesperStreamingCLI: false,
+            context: calm,
+            proactivity: .occasional,
+            now: now
+        )
+        #expect(fg == .subtleMoodOnly(.happy))
+
+        // Switched away to Safari -> pops non-activating whisper pointing back to Antigravity.
+        let bg = engine.evaluateExternalAgentEvent(
+            event,
+            frontmostBundleID: "com.apple.Safari",
+            isVesperStreamingCLI: false,
+            context: calm,
+            proactivity: .occasional,
+            now: now
+        )
+        if case .whisper(let w) = bg {
+            #expect(w.targetBundleID == "com.google.antigravity")
+            #expect(w.sourceLabel == "Antigravity")
+            #expect(w.message.contains("重构 Vesper 任务桥接"))
+        } else {
+            Issue.record("Expected whisper reaction when user is in another app, got \(bg)")
+        }
+
+        // Actively typing -> defers politely instead of interrupting keystrokes.
+        let typing = engine.evaluateExternalAgentEvent(
+            event,
+            frontmostBundleID: "md.obsidian",
+            isVesperStreamingCLI: false,
+            context: AmbientFlowContext(frontmostCategory: .writing, isTypingRecently: true),
+            proactivity: .occasional,
+            now: now
+        )
+        if case .deferForTyping = typing {
+            // Expected
+        } else {
+            Issue.record("Expected deferForTyping when user is actively typing, got \(typing)")
+        }
+
+        // Vesper's own embedded CLI stream deduplicates CLI hook events.
+        let cliEvent = ExternalAgentEvent(
+            source: .antigravity,
+            surface: "cli",
+            kind: .turnCompleted,
+            durationSeconds: 30,
+            timestamp: now
+        )
+        #expect(engine.evaluateExternalAgentEvent(
+            cliEvent,
+            frontmostBundleID: "com.apple.Safari",
+            isVesperStreamingCLI: true,
+            context: calm,
+            proactivity: .lively,
+            now: now
+        ) == .ignore)
+    }
 }

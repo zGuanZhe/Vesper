@@ -55,7 +55,7 @@ final class CompanionWhisperController {
         state.whisper = whisper
         state.isHovered = false
 
-        let frame = computeFrame(for: whisper.message, above: headAnchor)
+        let frame = computeFrame(for: whisper, above: headAnchor)
         panel.setFrame(frame, display: true)
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
@@ -70,7 +70,7 @@ final class CompanionWhisperController {
     func reposition(above headAnchor: NSRect) {
         currentAnchor = headAnchor
         guard let panel, panel.isVisible, let whisper = state.whisper else { return }
-        let frame = computeFrame(for: whisper.message, above: headAnchor)
+        let frame = computeFrame(for: whisper, above: headAnchor)
         panel.setFrame(frame, display: true)
     }
 
@@ -142,10 +142,12 @@ final class CompanionWhisperController {
         return newPanel
     }
 
-    private func computeFrame(for message: String, above headAnchor: NSRect) -> NSRect {
-        let width: CGFloat = min(286, max(210, CGFloat(message.count) * 11.5 + 56))
+    private func computeFrame(for whisper: CompanionWhisper, above headAnchor: NSRect) -> NSRect {
+        let message = whisper.message
+        let width: CGFloat = min(296, max(220, CGFloat(message.count) * 11.5 + 56))
         let estimatedLines = max(1, Int(ceil(Double(message.count) / 17.0)))
-        let height: CGFloat = CGFloat(estimatedLines) * 20 + 44
+        let extraFooter: CGFloat = (whisper.sourceLabel != nil && whisper.targetBundleID != nil) ? 18 : 0
+        let height: CGFloat = CGFloat(estimatedLines) * 20 + 44 + extraFooter
 
         let screenFrame = NSScreen.screens.first(where: { $0.frame.intersects(headAnchor) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame
@@ -204,6 +206,17 @@ private struct CompanionWhisperBubbleView: View {
                             .buttonStyle(.plain)
                             .transition(.opacity)
                         }
+                    }
+
+                    if let source = whisper.sourceLabel, whisper.targetBundleID != nil {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.forward.app")
+                                .font(.system(size: 9, weight: .medium))
+                            Text("\(source) · 点击切回窗口")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(GlassTokens.softLilac.opacity(colorScheme == .dark ? 0.85 : 0.95))
+                        .padding(.leading, 15)
                     }
                 }
                 .padding(.horizontal, 13)

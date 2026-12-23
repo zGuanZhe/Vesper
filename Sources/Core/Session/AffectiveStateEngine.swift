@@ -128,6 +128,7 @@ public struct AffectiveLive2DBaseline: Sendable, Equatable {
 public enum WhisperTriggerKind: String, Sendable, Equatable {
     case wakeGreeting
     case longTaskCompleted
+    case externalAgentTask
     case memoryRevisit
     case manualPreview
 }
@@ -140,19 +141,27 @@ public struct CompanionWhisper: Sendable, Equatable {
     public let displayDuration: TimeInterval
     /// Optional suggested prompt pre-filled or used when the user clicks the whisper to continue chatting.
     public let followUpHint: String?
+    /// Optional macOS app bundle ID to bring forward when clicking the whisper (e.g. `com.google.antigravity`).
+    public let targetBundleID: String?
+    /// Optional compact source badge label shown subtly inside the whisper (e.g. `"Antigravity"`).
+    public let sourceLabel: String?
 
     public init(
         kind: WhisperTriggerKind,
         message: String,
         mood: CompanionMood,
         displayDuration: TimeInterval = 6.0,
-        followUpHint: String? = nil
+        followUpHint: String? = nil,
+        targetBundleID: String? = nil,
+        sourceLabel: String? = nil
     ) {
         self.kind = kind
         self.message = message
         self.mood = mood
         self.displayDuration = displayDuration
         self.followUpHint = followUpHint
+        self.targetBundleID = targetBundleID
+        self.sourceLabel = sourceLabel
     }
 }
 

@@ -21,7 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let affectiveEngine = AffectiveStateEngine(persistenceURL: AffectiveStateEngine.defaultPersistenceURL)
     private let ambientMonitor = AmbientContextMonitor()
     private let whisperController = CompanionWhisperController()
+    private let externalAgentBridge = ExternalAgentBridge()
     private let hotkeys = HotkeyController()
+    private var deferredWhisperWorkItem: DispatchWorkItem?
     private var statusItem: NSStatusItem?
     private var companionToggleMenuItem: NSMenuItem?
     private var settingsWindow: NSWindow?
@@ -70,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         whisperController.onTapWhisper = { [weak self] whisper in
-            self?.workspace.openPrimaryFromWhisper(followUpHint: whisper.followUpHint)
+            self?.handleTapWhisper(whisper)
         }
 
         ambientMonitor.onWakeReturn = { [weak self] awaySeconds in
@@ -80,6 +82,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ambientMonitor.onPeriodicCalmTick = { [weak self] in
             self?.handlePeriodicCalmTick()
         }
+
+        externalAgentBridge.onEvent = { [weak self] event in
+            self?.handleExternalAgentEvent(event)
+        }
+        externalAgentBridge.start()
 
         #if DEBUG
         let tuner = DebugGlassTunerController { [weak self] mockState in
@@ -173,8 +180,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentWhisper(_ whisper: CompanionWhisper) {
+        deferredWhisperWorkItem?.cancel()
+        deferredWhisperWorkItem = nil
         companion.triggerMood(whisper.mood, durationMs: Int(whisper.displayDuration * 1000))
         whisperController.show(whisper, above: companion.headAnchorFrame)
+    }
+
+    private func handleTapWhisper(_ whisper: CompanionWhisper) {
+        if let bundleID = whisper.targetBundleID, !bundleID.isEmpty,
+           let targetApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) {
+            targetApp.activate(options: [.activateAllWindows])
+            return
+        }
+        workspace.openPrimaryFromWhisper(followUpHint: whisper.followUpHint)
+    }
+
+    private func handleExternalAgentEvent(_ event: ExternalAgentEvent) {
+        guard settingsStore.settings.companionEnabled else { return }
+        let context = ambientMonitor.currentFlowContext(isChatCardOpen: workspace.hasAnyVisibleCard)
+        let isVesperCLIStreaming = workspace.allControllers.contains {
+            $0.coordinator.isStreaming && $0.coordinator.sessionBackend == .antigravity
+        }
+        let reaction = affectiveEngine.evaluateExternalAgentEvent(
+            event,
+            frontmostBundleID: ambientMonitor.frontmostBundleID,
+            isVesperStreamingCLI: isVesperCLIStreaming,
+            context: context,
+            proactivity: settingsStore.settings.companionProactivity
+        )
+
+        companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+        switch reaction {
+        case .ignore:
+            break
+        case .subtleMoodOnly(let mood):
+            companion.triggerMood(mood, durationMs: 3600, isExplicit: false)
+        case .whisper(let whisper):
+            presentWhisper(whisper)
+        case .deferForTyping(let whisper):
+            scheduleDeferredExternalWhisper(whisper, remainingRetries: 3)
+        }
+    }
+
+    private func scheduleDeferredExternalWhisper(_ whisper: CompanionWhisper, remainingRetries: Int) {
+        deferredWhisperWorkItem?.cancel()
+        guard remainingRetries > 0 else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.settingsStore.settings.companionEnabled else { return }
+                // Cancel silently if user already switched back to the target app (e.g. Antigravity).
+                if let targetID = whisper.targetBundleID, targetID == self.ambientMonitor.frontmostBundleID {
+                    return
+                }
+                let ctx = self.ambientMonitor.currentFlowContext(isChatCardOpen: self.workspace.hasAnyVisibleCard)
+                if ctx.isChatCardOpen || ctx.isFullscreenAppActive || ctx.isDoNotDisturbActive {
+                    return
+                }
+                if ctx.isTypingRecently {
+                    self.scheduleDeferredExternalWhisper(whisper, remainingRetries: remainingRetries - 1)
+                } else {
+                    self.presentWhisper(whisper)
+                }
+            }
+        }
+        deferredWhisperWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: item)
     }
 
     private func previewWhisperFromSettings() {

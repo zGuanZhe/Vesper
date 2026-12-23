@@ -236,6 +236,21 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                 }
+
+                let bridgeOK = ExternalAgentBridge.isAntigravityHookInstalled
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(bridgeOK ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                        .frame(width: 7, height: 7)
+                    Text(
+                        bridgeOK
+                            ? "Antigravity 桌面端任务提醒桥：已连接（原生 Stop Hook · 零轮询）"
+                            : "Antigravity 桌面端任务提醒桥：未在 ~/.gemini/config/hooks.json 注册"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                }
             }
             .disabled(!settingsStore.settings.companionEnabled)
 

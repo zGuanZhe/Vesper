@@ -4,17 +4,23 @@ import Foundation
 /// via leading `[mood:<name>]` tags and translated into smooth Live2D expression weights & micro-postures.
 public enum CompanionMood: String, CaseIterable, Sendable, Codable, Equatable {
     case gentle
+    case happy
     case blush
+    case pout
     case star
     case curious
+    case shadow
     case tears
     case sleepy
 
     /// Maps a semantic mood into the bundled Live2D expression name, if any.
     public var live2DExpressionName: String? {
         switch self {
+        case .happy: return "happy"
         case .blush: return "blush"
+        case .pout: return "pout"
         case .star: return "star_eye"
+        case .shadow: return "shadow"
         case .tears: return "tears"
         case .gentle, .curious, .sleepy: return nil
         }

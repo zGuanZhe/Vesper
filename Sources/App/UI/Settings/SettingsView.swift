@@ -179,6 +179,22 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("灵魂神态试镜（实时预览）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        moodPreviewChip("常态", mood: .gentle)
+                        moodPreviewChip("眯眼笑", mood: .happy)
+                        moodPreviewChip("害羞", mood: .blush)
+                        moodPreviewChip("微鼓脸", mood: .pout)
+                        moodPreviewChip("星眸", mood: .star)
+                        moodPreviewChip("思索", mood: .curious)
+                        moodPreviewChip("眼眸转暗", mood: .shadow)
+                        moodPreviewChip("小憩", mood: .sleepy)
+                    }
+                }
             }
             .disabled(!settingsStore.settings.companionEnabled)
 
@@ -477,6 +493,18 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
+
+    private func moodPreviewChip(_ title: String, mood: CompanionMood) -> some View {
+        Button(title) {
+            companion.triggerMood(mood, durationMs: mood == .gentle ? 0 : 4800)
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(GlassTokens.primaryPurple)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(GlassTokens.primaryPurple.opacity(0.12), in: Capsule())
+    }
 
     private func sliderRow(
         title: String,

@@ -134,6 +134,7 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           width: 100%;
           height: 100%;
           background: transparent !important;
+          filter: drop-shadow(0 0 8px rgba(192, 176, 255, 0.24));
         }
       </style>
     </head>
@@ -189,25 +190,31 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let availableExpressions = [];
         let baseMouthForm = 0.28;
 
-        // Restrained mood micro-posture targets (smoothly interpolated into head & mouth baseline).
+        // Restrained mood micro-posture targets reflecting Hiyori's nuanced emotional spectrum.
         let activeMood = "gentle";
         let moodResetTimer = null;
         let moodTiltCur = 0;
         let moodPitchCur = 0;
-        let moodSmileCur = 0.28;
+        let moodSmileCur = 0.30;
         let moodEyeCeilingCur = 1.0;
+        let moodBrowYCur = 0;
+        let moodBrowAngleCur = 0;
+        let moodSquintCur = 0;
 
         // Subtle micro-reaction pulse (attentive / finish / wake).
         let nudgeType = null;
         let nudgeProgress = 1.0;
 
         const moodPresets = {
-          gentle:  { expr: null,       tilt: 0.0,  pitch: 0.0,  smile: 0.30, eyeCeiling: 1.00 },
-          blush:   { expr: "blush",    tilt: 3.6,  pitch: -2.6, smile: 0.40, eyeCeiling: 0.96 },
-          star:    { expr: "star_eye", tilt: -2.0, pitch: 2.4,  smile: 0.48, eyeCeiling: 1.00 },
-          curious: { expr: null,       tilt: 6.5,  pitch: 1.5,  smile: 0.22, eyeCeiling: 1.00 },
-          tears:   { expr: "tears",    tilt: -2.2, pitch: -3.8, smile: 0.06, eyeCeiling: 0.92 },
-          sleepy:  { expr: null,       tilt: 2.5,  pitch: -4.2, smile: 0.18, eyeCeiling: 0.76 }
+          gentle:  { expr: null,       tilt:  0.0, pitch:  0.0, smile: 0.32, eyeCeiling: 1.00, browY:  0.00, browA:  0.00, squint: 0.06 },
+          happy:   { expr: "happy",    tilt: -3.2, pitch:  1.8, smile: 0.56, eyeCeiling: 0.90, browY:  0.22, browA:  0.10, squint: 0.62 },
+          blush:   { expr: "blush",    tilt:  4.0, pitch: -2.6, smile: 0.42, eyeCeiling: 0.96, browY:  0.06, browA: -0.10, squint: 0.16 },
+          pout:    { expr: "pout",     tilt:  5.2, pitch: -1.8, smile: -0.12, eyeCeiling: 0.94, browY: -0.10, browA: -0.38, squint: 0.12 },
+          star:    { expr: "star_eye", tilt: -2.2, pitch:  2.6, smile: 0.50, eyeCeiling: 1.00, browY:  0.26, browA:  0.12, squint: 0.10 },
+          curious: { expr: null,       tilt:  7.0, pitch:  1.6, smile: 0.22, eyeCeiling: 1.00, browY:  0.16, browA:  0.04, squint: 0.00 },
+          shadow:  { expr: "shadow",   tilt:  0.0, pitch: -1.6, smile: 0.24, eyeCeiling: 0.92, browY: -0.14, browA: -0.06, squint: 0.00 },
+          tears:   { expr: "tears",    tilt: -2.4, pitch: -3.8, smile: 0.06, eyeCeiling: 0.90, browY: -0.10, browA: -0.26, squint: 0.14 },
+          sleepy:  { expr: null,       tilt:  2.8, pitch: -4.4, smile: 0.20, eyeCeiling: 0.74, browY: -0.08, browA: -0.04, squint: 0.20 }
         };
 
         function layoutModel() {
@@ -271,26 +278,30 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const dt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.05);
           lastFrameTime = now;
 
-          // Smooth mood micro-posture interpolation.
+          // Smooth mood micro-posture & fine facial contour interpolation.
           const preset = moodPresets[activeMood] || moodPresets.gentle;
-          const moodLerp = 1 - Math.exp(-dt * 3.8);
+          const moodLerp = 1 - Math.exp(-dt * 4.2);
           moodTiltCur += (preset.tilt - moodTiltCur) * moodLerp;
           moodPitchCur += (preset.pitch - moodPitchCur) * moodLerp;
           moodSmileCur += (preset.smile - moodSmileCur) * moodLerp;
+          moodBrowYCur += (preset.browY - moodBrowYCur) * moodLerp;
+          moodBrowAngleCur += (preset.browA - moodBrowAngleCur) * moodLerp;
+          moodSquintCur += (preset.squint - moodSquintCur) * moodLerp;
 
-          // Tiered restrained idle life (Tier 1: 0-45s calm; Tier 2: 45s-4m soft gaze drift; Tier 3: 4m+ gentle drowsy).
+          // Tiered restrained idle life (Tier 1: 0-45s calm; Tier 2: 45s-4m soft gaze drift; Tier 3: 4m+ gentle drowsy doze).
           idlePhase += dt;
-          const isTier2Idle = !isStreaming && idleSeconds >= 45;
-          const isTier3Idle = !isStreaming && idleSeconds >= 240;
+          const isShadow = activeMood === "shadow";
+          const isTier2Idle = !isStreaming && !isShadow && idleSeconds >= 45;
+          const isTier3Idle = !isStreaming && !isShadow && idleSeconds >= 240;
 
-          const targetEyeCeiling = isTier3Idle ? Math.min(preset.eyeCeiling, 0.78) : preset.eyeCeiling;
+          const targetEyeCeiling = isTier3Idle ? Math.min(preset.eyeCeiling, 0.75) : preset.eyeCeiling;
           moodEyeCeilingCur += (targetEyeCeiling - moodEyeCeilingCur) * (1 - Math.exp(-dt * 2.2));
 
           if (now >= nextSaccadeAt) {
             if (isTier2Idle) {
-              saccadeX = (Math.random() - 0.5) * 0.36;
-              saccadeY = (Math.random() - 0.5) * 0.22;
-              nextSaccadeAt = now + 3800 + Math.random() * 4200;
+              saccadeX = (Math.random() - 0.5) * 0.34;
+              saccadeY = (Math.random() - 0.5) * 0.20;
+              nextSaccadeAt = now + 4000 + Math.random() * 4400;
             } else {
               saccadeX = 0;
               saccadeY = 0;
@@ -302,9 +313,16 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           let idleHeadY = 0;
           let idleHeadZ = 0;
           if (isTier2Idle) {
-            idleHeadX = Math.sin(idlePhase * 0.38) * 3.2;
-            idleHeadY = Math.sin(idlePhase * 0.27 + 0.6) * 1.8 - (isTier3Idle ? 3.2 : 0.0);
-            idleHeadZ = Math.sin(idlePhase * 0.31 + 1.1) * 2.0;
+            idleHeadX = Math.sin(idlePhase * 0.36) * 3.0;
+            idleHeadY = Math.sin(idlePhase * 0.26 + 0.6) * 1.6 - (isTier3Idle ? 3.4 : 0.0);
+            idleHeadZ = Math.sin(idlePhase * 0.29 + 1.1) * 1.9;
+            // Subtle drowsy micro-nod every ~14s in Tier 3 idle (Chapter 82 sleepy touch).
+            if (isTier3Idle) {
+              const dozeCycle = (idlePhase % 14.0);
+              if (dozeCycle < 2.2) {
+                idleHeadY -= Math.sin((dozeCycle / 2.2) * Math.PI) * 3.6;
+              }
+            }
           }
 
           // Micro-reaction nod (attentive / finish / wake).
@@ -360,8 +378,18 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const breath = (Math.sin(breathPhase) + 1) * 0.5;
           setParamSafe(core, "ParamBreath", breath, 1.0);
 
-          // Serene soft smile baseline modulated by mood.
-          setParamSafe(core, "ParamMouthForm", clamp(moodSmileCur + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+          // Serene soft smile baseline modulated subtly by mood and breath.
+          const smileBreath = Math.sin(breathPhase * 0.5) * 0.025;
+          setParamSafe(core, "ParamMouthForm", clamp(moodSmileCur + smileBreath + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+
+          // Delicate eyebrow & eye-smile contours (feeds into eyelash & highlight physics).
+          const curiousOffset = activeMood === "curious" ? 0.14 : 0.0;
+          setParamSafe(core, "ParamBrowLY", clamp(moodBrowYCur + curiousOffset, -1.0, 1.0), 0.75);
+          setParamSafe(core, "ParamBrowRY", clamp(moodBrowYCur - curiousOffset * 0.5, -1.0, 1.0), 0.75);
+          setParamSafe(core, "ParamBrowLAngle", clamp(moodBrowAngleCur, -1.0, 1.0), 0.75);
+          setParamSafe(core, "ParamBrowRAngle", clamp(moodBrowAngleCur, -1.0, 1.0), 0.75);
+          setParamSafe(core, "EyeSquintL", clamp(moodSquintCur, 0.0, 1.0), 0.7);
+          setParamSafe(core, "EyeSquintR", clamp(moodSquintCur, 0.0, 1.0), 0.7);
 
           // Automatic natural blink (feeds into eyelash & highlight physics).
           if (blinkProgress < 0 && now >= nextBlinkAt) {

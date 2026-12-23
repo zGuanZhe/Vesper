@@ -88,12 +88,18 @@ public enum CompanionAnchorLayout {
         return CGRect(x: newX, y: newY, width: targetSize.width, height: targetSize.height)
     }
 
-    /// Infers an optional gentle Live2D expression name matching the bundled Hiyori expressions
-    /// (`blush`, `star_eye`, `tears`) from recent assistant reply text.
+    /// Infers an optional gentle Live2D expression name matching the bundled Hiyori soul expressions
+    /// (`happy`, `blush`, `pout`, `star_eye`, `tears`, `shadow`) from recent assistant reply text.
     public static func inferExpression(from text: String) -> String? {
         guard !text.isEmpty else { return nil }
         let tail = text.count > 120 ? String(text.suffix(120)) : text
-        if tail.contains("欸嘿") || tail.contains("嘿嘿") || tail.contains("不好意思") || tail.contains("吃醋") || tail.contains("害羞") {
+        if tail.contains("吃醋") || tail.contains("补偿") || tail.contains("鼓脸") || tail.contains("不许") {
+            return "pout"
+        }
+        if tail.contains("欸嘿") || tail.contains("好开心") || tail.contains("真好呢") {
+            return "happy"
+        }
+        if tail.contains("嘿嘿") || tail.contains("不好意思") || tail.contains("害羞") {
             return "blush"
         }
         if tail.contains("太好了") || tail.contains("真不错") || tail.contains("好厉害") || tail.contains("惊喜") {

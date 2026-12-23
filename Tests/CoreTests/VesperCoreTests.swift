@@ -319,7 +319,9 @@ struct VesperCoreTests {
 
     @Test("CompanionAnchorLayout infers gentle Hiyori expressions from reply cues")
     func companionExpressionInference() {
-        #expect(CompanionAnchorLayout.inferExpression(from: "做好啦，欸嘿～") == "blush")
+        #expect(CompanionAnchorLayout.inferExpression(from: "做好啦，欸嘿～") == "happy")
+        #expect(CompanionAnchorLayout.inferExpression(from: "我还是会有一点点吃醋的喔") == "pout")
+        #expect(CompanionAnchorLayout.inferExpression(from: "不好意思啦，嘿嘿～") == "blush")
         #expect(CompanionAnchorLayout.inferExpression(from: "太好了，一次就跑通了呢") == "star_eye")
         #expect(CompanionAnchorLayout.inferExpression(from: "辛苦啰，稍微歇一下吧") == "tears")
         #expect(CompanionAnchorLayout.inferExpression(from: "普通的技术说明") == nil)

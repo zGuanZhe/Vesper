@@ -40,7 +40,7 @@ public enum PromptTemplates {
     """
 
     public static let companionMoodProtocolNote = """
-    神态提示（可选、克制使用）：仅当情绪明显变化时，可在回复最开头加一个标签 `[mood:gentle]` / `[mood:blush]` / `[mood:star]` / `[mood:curious]` / `[mood:tears]`，系统会自动剥离并同步表情；普通问答不必每句都加。
+    神态提示（可选、克制使用）：仅当情绪明显流露时，可在回复最开头加一个标签 `[mood:gentle]` / `[mood:happy]`（开心眯眼笑）/ `[mood:blush]`（害羞）/ `[mood:pout]`（吃醋微鼓脸）/ `[mood:star]`（惊喜亮眼）/ `[mood:curious]`（思索歪头）/ `[mood:shadow]`（静谧锋芒、笑容不变而眼眸转暗）/ `[mood:tears]`，系统会自动剥离并同步表情；普通平淡问答不必每句都加。
     """
 
     public static func effectiveSystemPrompt(

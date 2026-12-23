@@ -3,17 +3,17 @@ import Foundation
 import Observation
 import VesperCore
 
-/// Coordinates streaming sentence-by-sentence TTS synthesis, sequential `AVAudioEngine` playback,
-/// real-time RMS + zero-crossing-rate audio lip-sync telemetry, and instant barge-in cancellation.
+/// Coordinates streaming sentence-by-sentence TTS synthesis, crash-safe `AVAudioPlayer` playback
+/// with 30Hz hardware dB metering lip-sync (`ParamMouthOpenY` + `ParamMouthForm`), and instant barge-in.
 @Observable
 @MainActor
-final class CompanionVoiceCoordinator {
+final class CompanionVoiceCoordinator: NSObject, AVAudioPlayerDelegate {
     let settingsStore: SettingsStore
 
     private(set) var isSpeaking: Bool = false
     private(set) var lastError: String?
 
-    /// Emits `(openY: 0...1, vowelFormDelta: -0.25...0.35)` at ~30Hz while voice audio is playing.
+    /// Emits `(openY: 0...0.96, vowelFormDelta: -0.25...0.30)` at ~30Hz while voice audio is playing.
     var onAudioLipSync: ((Double, Double) -> Void)?
 
     private var splitter = TTSSentenceSplitter()
@@ -21,12 +21,15 @@ final class CompanionVoiceCoordinator {
     private var queuedTasks: [Task<TTSAudioClip?, Never>] = []
     private var playbackLoopTask: Task<Void, Never>?
 
-    private var audioEngine: AVAudioEngine?
-    private var playerNode: AVAudioPlayerNode?
-    private var tempAudioFiles: [URL] = []
+    private var audioPlayer: AVAudioPlayer?
+    private var playbackContinuation: CheckedContinuation<Void, Never>?
+    private var meterTimer: Timer?
+    private var smoothedOpenY: Double = 0
+    private var smoothedForm: Double = 0
 
     init(settingsStore: SettingsStore = .shared) {
         self.settingsStore = settingsStore
+        super.init()
     }
 
     var isVoiceEnabled: Bool {
@@ -75,19 +78,41 @@ final class CompanionVoiceCoordinator {
         playbackLoopTask?.cancel()
         playbackLoopTask = nil
 
-        playerNode?.stop()
-        if let engine = audioEngine, engine.isRunning {
-            engine.mainMixerNode.removeTap(onBus: 0)
-            engine.stop()
-        }
-        audioEngine = nil
-        playerNode = nil
-        cleanupTempFiles()
+        stopMeterTimer()
+        audioPlayer?.delegate = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
 
+        if let cont = playbackContinuation {
+            playbackContinuation = nil
+            cont.resume()
+        }
+
+        smoothedOpenY = 0
+        smoothedForm = 0
         if isSpeaking {
             isSpeaking = false
         }
         onAudioLipSync?(0, 0)
+    }
+
+    // MARK: - AVAudioPlayerDelegate
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        _ = flag
+        Task { @MainActor [weak self] in
+            self?.finishCurrentClip()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let msg = error?.localizedDescription
+        Task { @MainActor [weak self] in
+            if let msg {
+                self?.lastError = msg
+            }
+            self?.finishCurrentClip()
+        }
     }
 
     // MARK: - Synthesis & Sequential Playback Queue
@@ -130,37 +155,34 @@ final class CompanionVoiceCoordinator {
                 guard let clip = await nextTask.value, !Task.isCancelled, self.turnToken == token else {
                     continue
                 }
-                await self.playClipWithLipSync(clip, token: token)
+                await self.playClipWithMetering(clip, token: token)
             }
             if self.turnToken == token {
-                self.teardownEngine()
+                self.stopMeterTimer()
                 self.isSpeaking = false
+                self.smoothedOpenY = 0
+                self.smoothedForm = 0
                 self.onAudioLipSync?(0, 0)
                 self.playbackLoopTask = nil
             }
         }
     }
 
-    private func playClipWithLipSync(_ clip: TTSAudioClip, token: UUID) async {
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vesper-play-\(UUID().uuidString).\(clip.fileExtension)")
+    private func playClipWithMetering(_ clip: TTSAudioClip, token: UUID) async {
         do {
-            try clip.data.write(to: tmpURL, options: .atomic)
-            tempAudioFiles.append(tmpURL)
-            let audioFile = try AVAudioFile(forReading: tmpURL)
-            let (engine, player) = try ensureAudioEngine(for: audioFile.processingFormat)
+            let player = try AVAudioPlayer(data: clip.data)
+            player.delegate = self
+            player.isMeteringEnabled = true
+            player.prepareToPlay()
 
-            isSpeaking = true
-            if !engine.isRunning {
-                try engine.start()
-            }
+            self.audioPlayer = player
+            self.isSpeaking = true
+            startMeterTimer()
 
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                player.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { _ in
-                    continuation.resume()
-                }
-                if !player.isPlaying {
-                    player.play()
+                self.playbackContinuation = continuation
+                if !player.play() {
+                    self.finishCurrentClip()
                 }
             }
 
@@ -169,98 +191,54 @@ final class CompanionVoiceCoordinator {
             }
         } catch {
             lastError = error.localizedDescription
+            stopMeterTimer()
         }
     }
 
-    private func ensureAudioEngine(for format: AVAudioFormat) throws -> (AVAudioEngine, AVAudioPlayerNode) {
-        if let engine = audioEngine, let player = playerNode {
-            return (engine, player)
+    private func finishCurrentClip() {
+        stopMeterTimer()
+        audioPlayer?.delegate = nil
+        audioPlayer = nil
+        if let cont = playbackContinuation {
+            playbackContinuation = nil
+            cont.resume()
         }
+    }
 
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-
-        let tapFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-        let emitCallback = onAudioLipSync
-        let meterBox = LipSyncMeterState()
-
-        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { buffer, _ in
-            guard let channelData = buffer.floatChannelData?[0] else { return }
-            let frameCount = Int(buffer.frameLength)
-            guard frameCount > 0 else { return }
-
-            var sumSquares: Float = 0
-            var zeroCrossings = 0
-            var prev = channelData[0]
-            for i in 0..<frameCount {
-                let sample = channelData[i]
-                sumSquares += sample * sample
-                if (sample >= 0 && prev < 0) || (sample < 0 && prev >= 0) {
-                    zeroCrossings += 1
-                }
-                prev = sample
-            }
-            let rms = sqrt(sumSquares / Float(frameCount))
-            // Map speech RMS (~0.015..0.22) smoothly to mouth opening [0, 0.96].
-            let rawOpen = Double(min(max((rms - 0.012) * 5.2, 0.0), 0.96))
-            // Zero-crossing rate distinguishes round low-freq vowels (O/U) from crisp front vowels (I/E/S).
-            let zcr = Double(zeroCrossings) / Double(frameCount)
-            let rawForm = min(max((zcr - 0.09) * 2.4, -0.25), 0.30)
-
-            let (smoothedOpen, smoothedForm, shouldEmit) = meterBox.update(openY: rawOpen, form: rawForm)
-            if shouldEmit, let emitCallback {
-                Task { @MainActor in
-                    emitCallback(smoothedOpen, smoothedForm)
-                }
+    private func startMeterTimer() {
+        stopMeterTimer()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sampleAudioMeters()
             }
         }
-
-        self.audioEngine = engine
-        self.playerNode = player
-        return (engine, player)
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
     }
 
-    private func teardownEngine() {
-        playerNode?.stop()
-        if let engine = audioEngine {
-            engine.mainMixerNode.removeTap(onBus: 0)
-            engine.stop()
-        }
-        audioEngine = nil
-        playerNode = nil
-        cleanupTempFiles()
+    private func stopMeterTimer() {
+        meterTimer?.invalidate()
+        meterTimer = nil
     }
 
-    private func cleanupTempFiles() {
-        for url in tempAudioFiles {
-            try? FileManager.default.removeItem(at: url)
-        }
-        tempAudioFiles.removeAll()
-    }
-}
+    private func sampleAudioMeters() {
+        guard let player = audioPlayer, player.isPlaying else { return }
+        player.updateMeters()
+        let avgDB = Double(player.averagePower(forChannel: 0))
+        let peakDB = Double(player.peakPower(forChannel: 0))
 
-/// Thread-safe audio tap smoothing & ~30Hz rate limiter for lip-sync telemetry.
-private final class LipSyncMeterState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var openY: Double = 0
-    private var form: Double = 0
-    private var lastEmit: CFAbsoluteTime = 0
+        // Map -48 dB .. -4 dB smoothly into [0.0, 0.94] mouth opening.
+        let normLevel = min(max((avgDB + 48.0) / 44.0, 0.0), 1.0)
+        let targetOpen = pow(normLevel, 1.35) * 0.94
 
-    func update(openY targetOpen: Double, form targetForm: Double) -> (Double, Double, Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        // Fast attack, gentle release for crisp natural speech articulation.
-        let alpha = targetOpen > openY ? 0.55 : 0.32
-        openY += (targetOpen - openY) * alpha
-        form += (targetForm - form) * 0.28
+        // Crest factor (peak - avg dB) modulates mouth width/roundness subtly between vowels & consonants.
+        let crest = min(max(peakDB - avgDB, 0.0), 18.0)
+        let targetForm = normLevel > 0.06 ? min(max((crest - 6.5) * 0.032, -0.22), 0.28) : 0.0
 
-        let now = CFAbsoluteTimeGetCurrent()
-        if now - lastEmit >= 0.032 {
-            lastEmit = now
-            return (openY, form, true)
-        }
-        return (openY, form, false)
+        let alpha = targetOpen > smoothedOpenY ? 0.56 : 0.34
+        smoothedOpenY += (targetOpen - smoothedOpenY) * alpha
+        smoothedForm += (targetForm - smoothedForm) * 0.30
+
+        onAudioLipSync?(smoothedOpenY, smoothedForm)
     }
 }

@@ -95,10 +95,7 @@ final class NativeSpeechInputController {
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
-        }
+        Self.installNonisolatedMicTap(on: inputNode, format: format, request: request)
 
         do {
             engine.prepare()
@@ -128,6 +125,18 @@ final class NativeSpeechInputController {
                     self.stopListening()
                 }
             }
+        }
+    }
+
+    /// Runs strictly off `@MainActor` so Swift 6 concurrency checks never trap on CoreAudio's realtime input thread.
+    private nonisolated static func installNonisolatedMicTap(
+        on inputNode: AVAudioInputNode,
+        format: AVAudioFormat,
+        request: SFSpeechAudioBufferRecognitionRequest
+    ) {
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
         }
     }
 }

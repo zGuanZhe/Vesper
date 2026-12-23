@@ -44,6 +44,7 @@ struct SettingsView: View {
     @State private var isTrusted = AXIsProcessTrusted()
     @State private var showAdvancedPrompt = false
     @State private var showAPIKey = false
+    @State private var auditionMood: CompanionMood = .gentle
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -181,18 +182,30 @@ struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("灵魂神态试镜（实时预览）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("灵魂神态试镜（点击保持，点「常态」还原）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
                     HStack(spacing: 6) {
                         moodPreviewChip("常态", mood: .gentle)
                         moodPreviewChip("眯眼笑", mood: .happy)
                         moodPreviewChip("害羞", mood: .blush)
                         moodPreviewChip("微鼓脸", mood: .pout)
                         moodPreviewChip("星眸", mood: .star)
+                    }
+                    HStack(spacing: 6) {
                         moodPreviewChip("思索", mood: .curious)
                         moodPreviewChip("眼眸转暗", mood: .shadow)
+                        moodPreviewChip("微泪", mood: .tears)
                         moodPreviewChip("小憩", mood: .sleepy)
+                    }
+                }
+                .onDisappear {
+                    if auditionMood != .gentle {
+                        auditionMood = .gentle
+                        companion.triggerMood(.gentle, durationMs: 0)
                     }
                 }
             }
@@ -495,15 +508,22 @@ struct SettingsView: View {
     // MARK: - Helpers
 
     private func moodPreviewChip(_ title: String, mood: CompanionMood) -> some View {
-        Button(title) {
-            companion.triggerMood(mood, durationMs: mood == .gentle ? 0 : 4800)
+        let isSelected = auditionMood == mood
+        return Button(title) {
+            auditionMood = mood
+            companion.triggerMood(mood, durationMs: 0)
         }
         .buttonStyle(.plain)
-        .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(GlassTokens.primaryPurple)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(GlassTokens.primaryPurple.opacity(0.12), in: Capsule())
+        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+        .foregroundStyle(isSelected ? Color.white : GlassTokens.primaryPurple)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(
+            isSelected
+                ? GlassTokens.primaryPurple.opacity(0.88)
+                : GlassTokens.primaryPurple.opacity(0.12),
+            in: Capsule()
+        )
     }
 
     private func sliderRow(

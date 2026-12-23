@@ -195,10 +195,11 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let activeMood = "gentle";
         let moodResetTimer = null;
         let moodCur = {
-          tilt: 0, pitch: 0, yaw: 0, smile: 0.30, mouthOpen: 0,
+          tilt: 0, pitch: 0, yaw: 0, smile: 0.36, mouthOpen: 0,
+          mouthZ: 0, mouthPress: 0, mouthFunnel: 0, cheekPuff: 0,
           eyeCeiling: 1.0, eyeOffX: 0, eyeOffY: 0,
-          browLY: 0, browRY: 0, browLA: 0, browRA: 0,
-          eyeSmile: 0, squint: 0.05, mouthShrug: 0,
+          browLY: 0.08, browRY: 0.08, browLA: 0.05, browRA: 0.05,
+          eyeSmile: 0,
           blush: 0, shadow: 0, star: 0, tears: 0
         };
 
@@ -206,16 +207,17 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let nudgeType = null;
         let nudgeProgress = 1.0;
 
+        // Tuned against verified mesh-deforming parameters in hiyori.moc3 (including VBridger CheekPuff/MouthZ/mouthFunnel3).
         const moodPresets = {
-          gentle:  { tilt:  0.0, pitch:  0.0, yaw:   0.0, smile:  0.30, mouthOpen: 0.00, eyeCeiling: 1.00, eyeOffX:  0.00, eyeOffY:  0.00, browLY:  0.00, browRY:  0.00, browLA:  0.00, browRA:  0.00, eyeSmile: 0.00, squint: 0.05, mouthShrug: 0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
-          happy:   { tilt: -6.0, pitch:  4.0, yaw:   0.0, smile:  0.95, mouthOpen: 0.28, eyeCeiling: 0.14, eyeOffX:  0.00, eyeOffY:  0.05, browLY:  0.55, browRY:  0.55, browLA:  0.25, browRA:  0.25, eyeSmile: 1.00, squint: 1.00, mouthShrug: 0.00, blush: 0.45, shadow: 0.00, star: 0.00, tears: 0.00 },
-          blush:   { tilt:  7.5, pitch: -5.0, yaw:   5.0, smile:  0.55, mouthOpen: 0.06, eyeCeiling: 0.92, eyeOffX:  0.30, eyeOffY: -0.35, browLY:  0.28, browRY:  0.28, browLA: -0.35, browRA: -0.35, eyeSmile: 0.25, squint: 0.25, mouthShrug: 0.00, blush: 0.98, shadow: 0.00, star: 0.00, tears: 0.00 },
-          pout:    { tilt:  9.0, pitch: -2.0, yaw: -10.0, smile: -0.85, mouthOpen: 0.00, eyeCeiling: 0.90, eyeOffX:  0.55, eyeOffY:  0.05, browLY: -0.45, browRY: -0.45, browLA: -0.85, browRA: -0.85, eyeSmile: 0.00, squint: 0.20, mouthShrug: 1.00, blush: 0.65, shadow: 0.00, star: 0.00, tears: 0.00 },
-          star:    { tilt: -4.0, pitch:  5.5, yaw:   0.0, smile:  0.92, mouthOpen: 0.36, eyeCeiling: 1.00, eyeOffX:  0.00, eyeOffY:  0.10, browLY:  0.70, browRY:  0.70, browLA:  0.30, browRA:  0.30, eyeSmile: 0.35, squint: 0.15, mouthShrug: 0.00, blush: 0.38, shadow: 0.00, star: 1.00, tears: 0.00 },
-          curious: { tilt: 14.0, pitch:  3.5, yaw:   4.0, smile: -0.10, mouthOpen: 0.05, eyeCeiling: 1.00, eyeOffX:  0.48, eyeOffY:  0.42, browLY:  0.60, browRY: -0.25, browLA:  0.35, browRA: -0.20, eyeSmile: 0.00, squint: 0.00, mouthShrug: 0.35, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
-          shadow:  { tilt:  0.0, pitch: -5.5, yaw:   0.0, smile:  0.42, mouthOpen: 0.00, eyeCeiling: 0.78, eyeOffX:  0.00, eyeOffY:  0.18, browLY: -0.35, browRY: -0.35, browLA: -0.25, browRA: -0.25, eyeSmile: 0.00, squint: 0.00, mouthShrug: 0.00, blush: 0.00, shadow: 1.00, star: 0.00, tears: 0.00 },
-          tears:   { tilt: -4.5, pitch: -6.0, yaw:   0.0, smile: -0.35, mouthOpen: 0.08, eyeCeiling: 0.84, eyeOffX:  0.00, eyeOffY: -0.20, browLY:  0.40, browRY:  0.40, browLA: -0.75, browRA: -0.75, eyeSmile: 0.00, squint: 0.20, mouthShrug: 0.20, blush: 0.25, shadow: 0.00, star: 0.00, tears: 1.00 },
-          sleepy:  { tilt:  6.5, pitch: -9.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.08, eyeCeiling: 0.34, eyeOffX:  0.00, eyeOffY: -0.30, browLY: -0.40, browRY: -0.40, browLA: -0.15, browRA: -0.15, eyeSmile: 0.15, squint: 0.45, mouthShrug: 0.00, blush: 0.15, shadow: 0.00, star: 0.00, tears: 0.00 }
+          gentle:  { tilt:  0.0, pitch:   0.0, yaw:   0.0, smile:  0.36, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.00, browLY:  0.08, browRY:  0.08, browLA:  0.05, browRA:  0.05, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          happy:   { tilt: -7.5, pitch:   5.0, yaw:   0.0, smile:  1.00, mouthOpen: 0.36, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.15, eyeCeiling: 0.00, eyeOffX: 0.00, eyeOffY:  0.05, browLY:  0.72, browRY:  0.72, browLA:  0.45, browRA:  0.45, eyeSmile:  1.00, blush: 0.48, shadow: 0.00, star: 0.00, tears: 0.00 },
+          blush:   { tilt:  9.0, pitch:  -5.5, yaw:   6.0, smile:  0.50, mouthOpen: 0.04, mouthZ: -0.22, mouthPress:  0.35, mouthFunnel: 0.20, cheekPuff: 0.18, eyeCeiling: 0.94, eyeOffX: 0.38, eyeOffY: -0.30, browLY:  0.35, browRY:  0.35, browLA: -0.45, browRA: -0.45, eyeSmile:  0.30, blush: 1.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          pout:    { tilt: 10.5, pitch:  -2.0, yaw: -12.0, smile: -0.92, mouthOpen: 0.00, mouthZ: -0.42, mouthPress: -0.75, mouthFunnel: 0.55, cheekPuff: 1.00, eyeCeiling: 0.92, eyeOffX: 0.65, eyeOffY:  0.08, browLY: -0.55, browRY: -0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.35, blush: 0.68, shadow: 0.00, star: 0.00, tears: 0.00 },
+          star:    { tilt: -5.0, pitch:   7.0, yaw:   0.0, smile:  0.95, mouthOpen: 0.44, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.30, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.12, browLY:  0.90, browRY:  0.90, browLA:  0.60, browRA:  0.60, eyeSmile:  0.40, blush: 0.40, shadow: 0.00, star: 1.00, tears: 0.00 },
+          curious: { tilt: 17.5, pitch:   4.5, yaw:   5.5, smile: -0.18, mouthOpen: 0.08, mouthZ:  0.45, mouthPress:  0.25, mouthFunnel: 0.78, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.58, eyeOffY:  0.52, browLY:  0.78, browRY: -0.35, browLA:  0.50, browRA: -0.35, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          shadow:  { tilt:  0.0, pitch:  -8.0, yaw:   0.0, smile:  0.44, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 0.86, eyeOffX: 0.00, eyeOffY:  0.22, browLY: -0.45, browRY: -0.45, browLA: -0.30, browRA: -0.30, eyeSmile: -0.45, blush: 0.00, shadow: 1.00, star: 0.00, tears: 0.00 },
+          tears:   { tilt: -5.5, pitch:  -7.0, yaw:   0.0, smile: -0.55, mouthOpen: 0.14, mouthZ:  0.00, mouthPress: -0.35, mouthFunnel: 0.35, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY: -0.22, browLY:  0.55, browRY:  0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.20, blush: 0.32, shadow: 0.00, star: 0.00, tears: 1.00 },
+          sleepy:  { tilt:  8.0, pitch: -11.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.18, shadow: 0.00, star: 0.00, tears: 0.00 }
         };
 
         function layoutModel() {
@@ -281,19 +283,19 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
 
           // Smooth mood posture & facial contour interpolation.
           const preset = moodPresets[activeMood] || moodPresets.gentle;
-          const moodLerp = 1 - Math.exp(-dt * 6.0);
+          const moodLerp = 1 - Math.exp(-dt * 6.5);
           for (const k of Object.keys(moodCur)) {
-            const targetVal = (k === "eyeCeiling" && !isStreaming && activeMood !== "shadow" && idleSeconds >= 240)
-              ? Math.min(preset.eyeCeiling, 0.52)
+            const targetVal = (k === "eyeCeiling" && !isStreaming && activeMood === "gentle" && idleSeconds >= 300)
+              ? Math.min(preset.eyeCeiling, 0.68)
               : preset[k];
             moodCur[k] += (targetVal - moodCur[k]) * moodLerp;
           }
 
-          // Tiered restrained idle life (Tier 1: 0-45s calm; Tier 2: 45s-4m soft gaze drift; Tier 3: 4m+ gentle drowsy doze).
+          // Tiered restrained idle life (Tier 1: 0-60s bright calm; Tier 2: 60s-5m soft gaze drift; Tier 3: 5m+ gentle resting).
           idlePhase += dt;
           const isShadow = activeMood === "shadow";
-          const isTier2Idle = !isStreaming && !isShadow && idleSeconds >= 45;
-          const isTier3Idle = !isStreaming && !isShadow && idleSeconds >= 240;
+          const isTier2Idle = !isStreaming && !isShadow && activeMood === "gentle" && idleSeconds >= 60;
+          const isTier3Idle = !isStreaming && !isShadow && activeMood === "gentle" && idleSeconds >= 300;
 
           if (now >= nextSaccadeAt) {
             if (isTier2Idle) {
@@ -375,9 +377,13 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const breath = (Math.sin(breathPhase) + 1) * 0.5;
           setParamSafe(core, "ParamBreath", breath, 1.0);
 
-          // Smile baseline modulated by mood & subtle breathing.
+          // Smile baseline & VBridger facial contours (CheekPuff, MouthZ, MouthPressLipOpen, mouthFunnel3).
           const smileBreath = Math.sin(breathPhase * 0.5) * 0.025;
           setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+          setParamSafe(core, "CheekPuff", clamp(moodCur.cheekPuff, 0.0, 1.0), 1.0);
+          setParamSafe(core, "MouthZ", clamp(moodCur.mouthZ, -1.0, 1.0), 1.0);
+          setParamSafe(core, "MouthPressLipOpen", clamp(moodCur.mouthPress, -1.0, 1.0), 1.0);
+          setParamSafe(core, "mouthFunnel3", clamp(moodCur.mouthFunnel, 0.0, 1.0), 1.0);
 
           // Eyebrow vertical height (feeds into blink/expression physics).
           setParamSafe(core, "ParamBrowLY", clamp(moodCur.browLY, -1.0, 1.0), 1.0);
@@ -423,17 +429,14 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         // Runs AFTER physics.evaluate() so PhysicsSetting15 (Weight=100) cannot wipe out
-        // EYESmile, brow angles, pout, blush, star eyes, tears, or twilight shadow veil.
+        // EYESmile, brow angles, blush, star eyes, tears, or twilight shadow veil.
         function onBeforeModelUpdate() {
           if (!currentModel || !currentModel.internalModel || !currentModel.internalModel.coreModel) return;
           const core = currentModel.internalModel.coreModel;
-          setParamSafe(core, "EYESmile", clamp(moodCur.eyeSmile, 0.0, 1.0), 1.0);
-          setParamSafe(core, "EYESmile2", clamp(moodCur.eyeSmile, 0.0, 1.0), 1.0);
-          setParamSafe(core, "EyeSquintL", clamp(moodCur.squint, 0.0, 1.0), 1.0);
-          setParamSafe(core, "EyeSquintR", clamp(moodCur.squint, 0.0, 1.0), 1.0);
+          setParamSafe(core, "EYESmile", clamp(moodCur.eyeSmile, -1.0, 1.0), 1.0);
+          setParamSafe(core, "EYESmile2", clamp(moodCur.eyeSmile, -1.0, 1.0), 1.0);
           setParamSafe(core, "ParamBrowLAngle", clamp(moodCur.browLA, -1.0, 1.0), 1.0);
           setParamSafe(core, "ParamBrowRAngle", clamp(moodCur.browRA, -1.0, 1.0), 1.0);
-          setParamSafe(core, "MouthShrugLower", clamp(moodCur.mouthShrug, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param10", clamp(moodCur.blush, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param11", clamp(moodCur.shadow, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param13", clamp(moodCur.star, 0.0, 1.0), 1.0);

@@ -27,6 +27,8 @@ final class CompanionPetController: NSObject {
     private var activeModelRelativeSettingsPath: String?
     private var mousePollTimer: Timer?
     private var lastSentGaze: CGPoint = .zero
+    private var lastMouseLocation: NSPoint = .zero
+    private var lastLocalActivityTime: CFTimeInterval = CACurrentMediaTime()
     private var hasSentGaze: Bool = false
     private var lastIdlePushTime: CFTimeInterval = 0
     private var activeModelDirectoryURL: URL
@@ -281,11 +283,15 @@ final class CompanionPetController: NSObject {
     // MARK: - Real-Time Reactions
 
     func setStreaming(_ streaming: Bool) {
+        if streaming {
+            lastLocalActivityTime = CACurrentMediaTime()
+        }
         guard isLoaded, let webView = panel?.webView else { return }
         webView.evaluateJavaScript("window.vesperPet?.setStreaming(\(streaming ? "true" : "false"));", completionHandler: nil)
     }
 
     func handleAssistantDelta(_ delta: String) {
+        lastLocalActivityTime = CACurrentMediaTime()
         guard isLoaded, let webView = panel?.webView else { return }
         let intensity = min(0.95, 0.55 + Double(min(delta.count, 14)) * 0.03)
         webView.evaluateJavaScript("window.vesperPet?.pulseSpeech(\(String(format: "%.2f", intensity)));", completionHandler: nil)
@@ -415,15 +421,25 @@ final class CompanionPetController: NSObject {
         guard let panel, panel.isVisible else { return }
 
         let mouse = NSEvent.mouseLocation
+        let now = CACurrentMediaTime()
+        if abs(mouse.x - lastMouseLocation.x) > 1.0 || abs(mouse.y - lastMouseLocation.y) > 1.0 {
+            lastMouseLocation = mouse
+            lastLocalActivityTime = now
+        }
         updateProximityFade(for: mouse)
 
         guard isLoaded, !isFadedForMouse else { return }
 
         // Push OS idle duration at ~1Hz so the stage runs restrained tiered idle life (zero permissions).
-        let now = CACurrentMediaTime()
+        // Note: kCGAnyInputEventType is ~0 (UInt32.max), NOT CGEventType.null (0).
         if now - lastIdlePushTime >= 1.0 {
             lastIdlePushTime = now
-            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+            let anyInputType = CGEventType(rawValue: ~0)
+            let osIdle = anyInputType.map {
+                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+            } ?? .greatestFiniteMagnitude
+            let localIdle = max(0, now - lastLocalActivityTime)
+            let idle = min(osIdle, localIdle)
             panel.webView.evaluateJavaScript(
                 String(format: "window.vesperPet?.setIdleSeconds(%.1f);", idle),
                 completionHandler: nil

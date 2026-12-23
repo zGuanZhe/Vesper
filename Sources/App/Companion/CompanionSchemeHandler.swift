@@ -177,6 +177,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let isStreaming = false;
         let speechEnergy = 0;
         let speechPhase = 0;
+        let audioMouthOpenY = 0;
+        let audioMouthFormDelta = 0;
+        let audioLipSyncUntil = 0;
         let breathPhase = 0;
         let idlePhase = 0;
         let idleSeconds = 0;
@@ -393,7 +396,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
 
           // Smile baseline & VBridger facial contours (CheekPuff, MouthZ, MouthPressLipOpen, mouthFunnel3).
           const smileBreath = Math.sin(breathPhase * 0.5) * 0.025;
-          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+          const liveAudioActive = now < audioLipSyncUntil;
+          const vowelFormMod = liveAudioActive ? audioMouthFormDelta : 0;
+          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + vowelFormMod + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
           setParamSafe(core, "CheekPuff", clamp(moodCur.cheekPuff, 0.0, 1.0), 1.0);
           setParamSafe(core, "MouthZ", clamp(moodCur.mouthZ, -1.0, 1.0), 1.0);
           setParamSafe(core, "MouthPressLipOpen", clamp(moodCur.mouthPress, -1.0, 1.0), 1.0);
@@ -427,8 +432,10 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             setParamSafe(core, "ParamEyeROpen", moodCur.eyeCeiling, 1.0);
           }
 
-          // Lively streaming lip-sync or resting mood mouth opening.
-          if (isStreaming) {
+          // Real-time audio RMS lip-sync takes priority when TTS is speaking; otherwise fall back to streaming rhythm.
+          if (liveAudioActive) {
+            setParamSafe(core, "ParamMouthOpenY", clamp(audioMouthOpenY, 0.0, 0.96), 1.0);
+          } else if (isStreaming) {
             speechPhase += dt * 18.5;
             speechEnergy = Math.max(0.42, speechEnergy * Math.exp(-dt * 3.2));
             const wave = 0.18 + Math.abs(Math.sin(speechPhase)) * 0.52 + Math.abs(Math.sin(speechPhase * 1.67 + 0.8)) * 0.30;
@@ -542,6 +549,16 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           pulseSpeech(intensity = 0.8) {
             speechEnergy = Math.min(1.0, Math.max(speechEnergy, intensity));
             idleSeconds = 0;
+          },
+          setAudioLipSync(openY, formDelta = 0) {
+            const o = Math.max(0, Math.min(0.96, Number(openY) || 0));
+            const f = Math.max(-0.35, Math.min(0.35, Number(formDelta) || 0));
+            audioMouthOpenY = o;
+            audioMouthFormDelta = f;
+            audioLipSyncUntil = o > 0.004 ? performance.now() + 260 : 0;
+            if (o > 0.02) {
+              idleSeconds = 0;
+            }
           },
           setExpression(name, durationMs = 0) {
             const alias = name === "star_eye" ? "star" : name;

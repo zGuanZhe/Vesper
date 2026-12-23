@@ -361,6 +361,14 @@ final class CompanionPetController: NSObject {
         )
     }
 
+    func setAudioLipSync(openY: Double, formDelta: Double) {
+        guard isLoaded, let webView = panel?.webView else { return }
+        webView.evaluateJavaScript(
+            String(format: "window.vesperPet?.setAudioLipSync(%.3f, %.3f);", openY, formDelta),
+            completionHandler: nil
+        )
+    }
+
     // MARK: - Panel Setup
 
     private func ensurePanel() -> CompanionPetPanel {

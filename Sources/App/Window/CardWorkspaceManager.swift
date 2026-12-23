@@ -29,6 +29,10 @@ final class CardWorkspaceManager {
     var onCompanionMood: ((CompanionMood) -> Void)?
     var onCompanionNudge: ((String) -> Void)?
     var onTurnCompleted: ((TurnCompletionInfo) -> Void)?
+    var onSpeechTurnBegan: ((String?) -> Void)?
+    var onSpeechDelta: ((String, String?) -> Void)?
+    var onSpeechTurnFinished: ((String?) -> Void)?
+    var onBargeIn: (() -> Void)?
     var onCardVisibilityChanged: ((Bool) -> Void)?
 
     init(
@@ -105,9 +109,11 @@ final class CardWorkspaceManager {
     }
 
     func dismissAllCards() {
+        onBargeIn?()
         let visible = allControllers.filter { $0.isVisible }
         guard !visible.isEmpty else { return }
         for controller in visible {
+            controller.coordinator.stopVoiceDictationIfActive()
             controller.hide()
         }
         onCardVisibilityChanged?(false)
@@ -381,6 +387,18 @@ final class CardWorkspaceManager {
         }
         controller.coordinator.onTurnCompleted = { [weak self] info in
             self?.onTurnCompleted?(info)
+        }
+        controller.coordinator.onSpeechTurnBegan = { [weak self] actionTag in
+            self?.onSpeechTurnBegan?(actionTag)
+        }
+        controller.coordinator.onSpeechDelta = { [weak self] delta, actionTag in
+            self?.onSpeechDelta?(delta, actionTag)
+        }
+        controller.coordinator.onSpeechTurnFinished = { [weak self] actionTag in
+            self?.onSpeechTurnFinished?(actionTag)
+        }
+        controller.coordinator.onBargeIn = { [weak self] in
+            self?.onBargeIn?()
         }
     }
 

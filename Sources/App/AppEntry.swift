@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let ambientMonitor = AmbientContextMonitor()
     private let whisperController = CompanionWhisperController()
     private let externalAgentBridge = ExternalAgentBridge()
+    private let voiceCoordinator = CompanionVoiceCoordinator()
     private let hotkeys = HotkeyController()
     private var deferredWhisperWorkItem: DispatchWorkItem?
     private var statusItem: NSStatusItem?
@@ -57,6 +58,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         workspace.onTurnCompleted = { [weak self] info in
             self?.handleTurnCompleted(info)
+        }
+        workspace.onSpeechTurnBegan = { [weak self] actionTag in
+            self?.voiceCoordinator.beginAssistantTurn(actionTag: actionTag)
+        }
+        workspace.onSpeechDelta = { [weak self] delta, actionTag in
+            self?.voiceCoordinator.pushAssistantDelta(delta, actionTag: actionTag)
+        }
+        workspace.onSpeechTurnFinished = { [weak self] actionTag in
+            self?.voiceCoordinator.finishAssistantTurn(actionTag: actionTag)
+        }
+        workspace.onBargeIn = { [weak self] in
+            self?.voiceCoordinator.stopImmediately()
+        }
+        voiceCoordinator.onAudioLipSync = { [weak self] openY, formDelta in
+            self?.companion.setAudioLipSync(openY: openY, formDelta: formDelta)
         }
         workspace.onCardVisibilityChanged = { [weak self] isOpen in
             guard let self else { return }
@@ -423,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsStore: settingsStore,
             companion: companion,
             affectiveEngine: affectiveEngine,
+            voiceCoordinator: voiceCoordinator,
             onAppearanceChange: { [weak self] mode in
                 self?.workspace.updateAppearance(mode)
             },

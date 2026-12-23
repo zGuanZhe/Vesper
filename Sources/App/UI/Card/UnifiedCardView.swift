@@ -194,6 +194,11 @@ struct UnifiedCardView: View {
         .onChange(of: coordinator.phase) { _, _ in
             onLayoutModeChange()
         }
+        .onChange(of: coordinator.composerText) { oldVal, newVal in
+            if oldVal.isEmpty && !newVal.isEmpty && !coordinator.speechInput.isListening {
+                coordinator.onBargeIn?()
+            }
+        }
     }
 
     // MARK: - Header (Purple Chat Box Bar + Model Switcher + History)
@@ -249,6 +254,18 @@ struct UnifiedCardView: View {
 
                 GlassEffectContainer(spacing: 4) {
                     HStack(spacing: 4) {
+                        if !coordinator.isBranchWindow {
+                            let ttsOn = coordinator.settingsStore.settings.ttsBackend != .off
+                            GlassHeaderIconButton(
+                                systemImage: ttsOn ? "speaker.wave.2.fill" : "speaker.slash",
+                                helpText: ttsOn ? "语音播报已开启（点击静音）" : "语音播报已静音（点击开启轻声播报）",
+                                isActive: ttsOn,
+                                tintColor: GlassTokens.primaryPurple
+                            ) {
+                                coordinator.toggleCompanionTTSMute()
+                            }
+                        }
+
                         if !coordinator.recentSessions.isEmpty && !coordinator.isBranchWindow {
                             GlassHeaderIconButton(
                                 systemImage: "clock.arrow.circlepath",
@@ -602,6 +619,37 @@ struct UnifiedCardView: View {
             }
             .padding(.bottom, 2)
             .help(screenActive ? "自动识屏已开启（点击关闭 · ⌘I）" : "开启自动识屏：发送消息默认附加当前屏幕截图（⌘I）")
+
+            let isListening = coordinator.speechInput.isListening
+            Button {
+                coordinator.toggleVoiceDictation()
+            } label: {
+                Image(systemName: isListening ? "waveform" : "mic")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isListening ? Color.white : GlassTokens.softLilac.opacity(0.85))
+                    .frame(width: 28, height: 28)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .background(
+                isListening
+                    ? GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.78 : 0.90)
+                    : GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.14 : 0.09),
+                in: Circle()
+            )
+            .overlay {
+                Circle().strokeBorder(
+                    isListening
+                        ? GlassTokens.softLilac.opacity(0.85)
+                        : GlassTokens.softLilac.opacity(0.28),
+                    lineWidth: 0.65
+                )
+            }
+            .padding(.bottom, 2)
+            .help(
+                coordinator.speechInput.statusMessage
+                    ?? (isListening ? "正在端侧语音听写（点击停止）" : "原生语音输入（macOS 端侧实时转字）")
+            )
 
             IMEComposerTextView(
                 text: $coordinator.composerText,

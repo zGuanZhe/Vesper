@@ -6,6 +6,7 @@ import VesperCore
 
 private enum SettingsTab: String, CaseIterable, Identifiable {
     case companion
+    case journal
     case gateway
     case general
     case permissions
@@ -15,15 +16,17 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .companion: return "桌面伴侣"
+        case .journal: return "共同手账"
         case .gateway: return "AI 网关"
-        case .general: return "快捷键与体验"
-        case .permissions: return "系统权限"
+        case .general: return "快捷键"
+        case .permissions: return "权限与体检"
         }
     }
 
     var systemImage: String {
         switch self {
         case .companion: return "sparkles"
+        case .journal: return "book.closed"
         case .gateway: return "cpu"
         case .general: return "command"
         case .permissions: return "checkmark.shield"
@@ -35,6 +38,7 @@ struct SettingsView: View {
     @Bindable var settingsStore: SettingsStore
     @Bindable var companion: CompanionPetController
     let affectiveEngine: AffectiveStateEngine
+    @Bindable var voiceCoordinator: CompanionVoiceCoordinator
     let onAppearanceChange: (AppearanceMode) -> Void
     let onCompanionVisibilityChange: () -> Void
     let onPreviewWhisper: () -> Void
@@ -47,6 +51,7 @@ struct SettingsView: View {
     @State private var showAdvancedPrompt = false
     @State private var showAPIKey = false
     @State private var auditionMood: CompanionMood = .gentle
+    @State private var healthSnapshot: CompanionHealthSnapshot?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -60,6 +65,8 @@ struct SettingsView: View {
                 switch selectedTab {
                 case .companion:
                     companionTab
+                case .journal:
+                    CompanionJournalView(settingsStore: settingsStore, affectiveEngine: affectiveEngine)
                 case .gateway:
                     gatewayTab
                 case .general:
@@ -71,9 +78,10 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .tint(GlassTokens.primaryPurple)
-        .frame(width: 560, height: 500)
+        .frame(width: 600, height: 540)
         .onAppear {
             isTrusted = AXIsProcessTrusted()
+            refreshHealthTelemetry()
         }
     }
 
@@ -250,6 +258,70 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     Spacer()
+                }
+            }
+            .disabled(!settingsStore.settings.companionEnabled)
+
+            Section("语音播报与真口型（Phase C）") {
+                Picker("语音引擎", selection: $settingsStore.settings.ttsBackend) {
+                    ForEach(TTSBackendKind.allCases) { backend in
+                        Text(backend.displayName).tag(backend)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(settingsStore.settings.ttsBackend.summaryDescription)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                if settingsStore.settings.ttsBackend != .off {
+                    if settingsStore.settings.ttsBackend == .edgeTTS {
+                        Picker("预设音色", selection: $settingsStore.settings.ttsVoice) {
+                            Text("晓伊（温柔少女 · 推荐）").tag("zh-CN-XiaoyiNeural")
+                            Text("晓晓（清澈自然）").tag("zh-CN-XiaoxiaoNeural")
+                            Text("晓北（活泼轻快）").tag("zh-CN-liaoning-XiaobeiNeural")
+                            Text("七海（日语轻柔）").tag("ja-JP-NanamiNeural")
+                        }
+                    } else {
+                        TextField("音色 ID（如 Tingting / alloy / qwen3-hiyori）", text: $settingsStore.settings.ttsVoice)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    if settingsStore.settings.ttsBackend == .openAISpeech {
+                        TextField("Speech Base URL（留空复用 AI 网关；本地 mlx-audio 可填 http://127.0.0.1:8000/v1）", text: $settingsStore.settings.ttsSpeechBaseURL)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.caption, design: .monospaced))
+                        TextField("语音模型名（如 tts-1 / Qwen3-TTS-0.6B）", text: $settingsStore.settings.ttsSpeechModel)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.caption, design: .monospaced))
+                    }
+
+                    sliderRow(
+                        title: "语速",
+                        valueText: String(format: "%.2fx", settingsStore.settings.ttsSpeechRate),
+                        value: $settingsStore.settings.ttsSpeechRate,
+                        range: 0.75...1.30,
+                        step: 0.05
+                    ) { _ in }
+
+                    HStack(spacing: 8) {
+                        Button(voiceCoordinator.isSpeaking ? "停止试听" : "试听声线与真口型") {
+                            if voiceCoordinator.isSpeaking {
+                                voiceCoordinator.stopImmediately()
+                            } else {
+                                voiceCoordinator.speakSample("你好呀，观～以后回复你的时候，我也能轻声读给你听啰。")
+                            }
+                        }
+                        .controlSize(.small)
+
+                        if let err = voiceCoordinator.lastError {
+                            Text(err)
+                                .font(.caption2)
+                                .foregroundStyle(GlassTokens.dangerRed)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
                 }
             }
             .disabled(!settingsStore.settings.companionEnabled)
@@ -488,6 +560,25 @@ struct SettingsView: View {
 
     private var permissionsTab: some View {
         Form {
+            Section("性能与长期运行体检（Phase D）") {
+                if let h = healthSnapshot {
+                    HStack(spacing: 12) {
+                        healthBadge("常驻内存", value: String(format: "%.0f MB", h.residentMemoryMB), ok: h.residentMemoryMB < 380)
+                        healthBadge("本地持久签名", value: h.isPersistentCertSigned ? "已信任" : "临时", ok: h.isPersistentCertSigned)
+                        healthBadge("AGY 提醒桥", value: h.antigravityHookInstalled ? "已连" : "未装", ok: h.antigravityHookInstalled)
+                        healthBadge("统一灵魂", value: h.agySoulAvailable ? "同步中" : "内置", ok: h.agySoulAvailable)
+                        Spacer()
+                        Button("重测") {
+                            refreshHealthTelemetry()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                Text("TTS 与原生端侧听写均按需启动、播完即释，绝不常驻吃死内存。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
             Section("辅助功能（跨应用划词）") {
                 HStack(spacing: 10) {
                     Image(systemName: isTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
@@ -549,6 +640,35 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
+
+    private func refreshHealthTelemetry() {
+        let agyOK = AgySoulBridge.loadSnapshot() != nil
+        let hookOK = ExternalAgentBridge.isAntigravityHookInstalled
+        Task.detached(priority: .utility) {
+            let snap = CompanionHealthSnapshot.capture(
+                agySoulAvailable: agyOK,
+                antigravityHookInstalled: hookOK
+            )
+            await MainActor.run {
+                self.healthSnapshot = snap
+            }
+        }
+    }
+
+    private func healthBadge(_ title: String, value: String, ok: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(ok ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                    .frame(width: 6, height: 6)
+                Text(value)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            }
+        }
+    }
 
     private func affectPill(_ label: String, value: Double) -> some View {
         let clamped = min(max(value, 0.0), 1.0)

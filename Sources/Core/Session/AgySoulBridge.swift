@@ -287,21 +287,193 @@ public enum AgySoulBridge {
         )
     }
 
+    // MARK: - Phase D Transparent Memory & Journal Management (via official agy-soul CLI)
+
+    public struct JournalEntry: Sendable, Identifiable, Equatable {
+        public let id: String
+        public let date: String
+        public let content: String
+        public let tags: [String]
+        public let pinned: Bool
+
+        public init(id: String, date: String, content: String, tags: [String] = [], pinned: Bool = false) {
+            self.id = id
+            self.date = date
+            self.content = content
+            self.tags = tags
+            self.pinned = pinned
+        }
+    }
+
+    public struct MemoryBundle: Sendable, Equatable {
+        public let characterID: String
+        public let userID: String
+        public let sharedFacts: String
+        public let coreImpressions: String
+        public let entries: [JournalEntry]
+        public let journalFilePath: String?
+
+        public init(
+            characterID: String,
+            userID: String,
+            sharedFacts: String,
+            coreImpressions: String,
+            entries: [JournalEntry],
+            journalFilePath: String?
+        ) {
+            self.characterID = characterID
+            self.userID = userID
+            self.sharedFacts = sharedFacts
+            self.coreImpressions = coreImpressions
+            self.entries = entries
+            self.journalFilePath = journalFilePath
+        }
+    }
+
+    /// Reads the structured memory & journal bundle directly through `agy-soul`'s `memory-cli.mjs list --json`.
+    public static func loadMemoryBundle(
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> MemoryBundle? {
+        guard let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return nil }
+
+        let args = ["list", "--char", snap.characterID, "--user", snap.userID, "--data-dir", dataDirectory.path, "--json"]
+        guard let stdout = runCLICapturingOutput(nodePath: nodePath, cliPath: cliPath, args: args),
+              let data = stdout.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let shared = (root["shared"] as? [String: Any])?["content"] as? String ?? ""
+        let core = (root["core"] as? [String: Any])?["content"] as? String ?? ""
+        let filePath = root["filePath"] as? String
+        let rawEntries = root["journal"] as? [[String: Any]] ?? []
+        let entries: [JournalEntry] = rawEntries.compactMap { item in
+            guard let id = item["id"] as? String,
+                  let content = item["content"] as? String else { return nil }
+            let date = item["date"] as? String ?? ""
+            let tags = item["tags"] as? [String] ?? []
+            let pinned = item["pinned"] as? Bool ?? false
+            return JournalEntry(id: id, date: date, content: content, tags: tags, pinned: pinned)
+        }
+        return MemoryBundle(
+            characterID: snap.characterID,
+            userID: snap.userID,
+            sharedFacts: shared,
+            coreImpressions: core,
+            entries: entries,
+            journalFilePath: filePath
+        )
+    }
+
+    @discardableResult
+    public static func addJournalEntry(
+        content: String,
+        tags: [String] = ["vesper"],
+        pinned: Bool = false,
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return false }
+
+        var args = ["add-journal", "--char", snap.characterID, "--user", snap.userID, "--content", trimmed, "--data-dir", dataDirectory.path, "--force"]
+        if !tags.isEmpty {
+            args += ["--tags", tags.joined(separator: ",")]
+        }
+        if pinned {
+            args.append("--pinned")
+        }
+        return runCLI(nodePath: nodePath, cliPath: cliPath, args: args)
+    }
+
+    @discardableResult
+    public static func togglePinJournalEntry(
+        id: String,
+        unpin: Bool,
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> Bool {
+        guard !id.isEmpty,
+              let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return false }
+
+        var args = ["pin", "--char", snap.characterID, "--user", snap.userID, "--id", id, "--data-dir", dataDirectory.path, "--force"]
+        if unpin { args.append("--unpin") }
+        return runCLI(nodePath: nodePath, cliPath: cliPath, args: args)
+    }
+
+    @discardableResult
+    public static func deleteJournalEntry(
+        id: String,
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> Bool {
+        guard !id.isEmpty,
+              let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return false }
+
+        let args = ["delete-journal", "--char", snap.characterID, "--user", snap.userID, "--id", id, "--data-dir", dataDirectory.path, "--force"]
+        return runCLI(nodePath: nodePath, cliPath: cliPath, args: args)
+    }
+
+    @discardableResult
+    public static func saveSharedFacts(
+        _ content: String,
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> Bool {
+        guard let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return false }
+
+        let args = ["set-shared", "--user", snap.userID, "--content", content, "--data-dir", dataDirectory.path, "--force"]
+        return runCLI(nodePath: nodePath, cliPath: cliPath, args: args)
+    }
+
+    @discardableResult
+    public static func saveCoreImpressions(
+        _ content: String,
+        dataDirectory: URL = defaultDataDirectory,
+        nodePath: String = defaultNodePath,
+        cliPath: String = defaultMemoryCLIPath
+    ) -> Bool {
+        guard let snap = loadSnapshot(from: dataDirectory),
+              isMemoryCLIAvailable(nodePath: nodePath, cliPath: cliPath) else { return false }
+
+        let args = ["set-core", "--char", snap.characterID, "--user", snap.userID, "--content", content, "--data-dir", dataDirectory.path, "--force"]
+        return runCLI(nodePath: nodePath, cliPath: cliPath, args: args)
+    }
+
     // MARK: - Internal Parsers & CLI Runner
 
     private static func runCLI(nodePath: String, cliPath: String, args: [String]) -> Bool {
+        runCLICapturingOutput(nodePath: nodePath, cliPath: cliPath, args: args) != nil
+    }
+
+    private static func runCLICapturingOutput(nodePath: String, cliPath: String, args: [String]) -> String? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodePath)
         proc.arguments = [cliPath] + args
-        proc.standardOutput = Pipe()
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
         proc.standardError = Pipe()
         proc.standardInput = FileHandle.nullDevice
         do {
             try proc.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            return proc.terminationStatus == 0
+            guard proc.terminationStatus == 0 else { return nil }
+            return String(data: data, encoding: .utf8)
         } catch {
-            return false
+            return nil
         }
     }
 

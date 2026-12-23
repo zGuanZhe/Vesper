@@ -6,10 +6,10 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Vesper</string>
-	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -35,5 +35,9 @@
 	<string>Vesper uses Apple Events when capturing selected text from apps such as Microsoft Office.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 guan.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Vesper uses the microphone for real-time voice input when you click the dictation button.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Vesper uses on-device macOS Speech Recognition to transcribe your voice input into the chat composer.</string>
 </dict>
 </plist>

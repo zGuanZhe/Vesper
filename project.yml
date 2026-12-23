@@ -45,6 +45,8 @@ targets:
         LSUIElement: true
         LSMinimumSystemVersion: "26.0"
         NSAppleEventsUsageDescription: "Vesper uses Apple Events when capturing selected text from apps such as Microsoft Office."
+        NSMicrophoneUsageDescription: "Vesper uses the microphone for real-time voice input when you click the dictation button."
+        NSSpeechRecognitionUsageDescription: "Vesper uses on-device macOS Speech Recognition to transcribe your voice input into the chat composer."
         NSHumanReadableCopyright: "Copyright © 2026 guan."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

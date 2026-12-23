@@ -17,6 +17,7 @@ final class CardSessionCoordinator {
     let settingsStore: SettingsStore
     let sessionStore: any SessionStoreProtocol
     var actionRegistry: ActionRegistry
+    let speechInput = NativeSpeechInputController()
 
     var phase: CardDisplayPhase = .hidden
     var sessionID: UUID = UUID()
@@ -52,6 +53,10 @@ final class CardSessionCoordinator {
     var onCompanionMood: ((CompanionMood) -> Void)?
     var onAssistantFinished: (() -> Void)?
     var onTurnCompleted: ((TurnCompletionInfo) -> Void)?
+    var onSpeechTurnBegan: ((String?) -> Void)?
+    var onSpeechDelta: ((String, String?) -> Void)?
+    var onSpeechTurnFinished: ((String?) -> Void)?
+    var onBargeIn: (() -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -72,7 +77,32 @@ final class CardSessionCoordinator {
         self.actionRegistry = actionRegistry
         self.isPinned = settingsStore.settings.pinnedByDefault
         self.sessionBackend = settingsStore.settings.chatBackend
+        self.speechInput.onTranscriptUpdate = { [weak self] text in
+            self?.composerText = text
+        }
+        self.speechInput.onListeningStateChanged = { [weak self] listening in
+            if listening {
+                self?.onBargeIn?()
+            }
+        }
         refreshRecentSessions()
+    }
+
+    func toggleVoiceDictation() {
+        speechInput.toggleListening(existingComposerText: composerText)
+    }
+
+    func stopVoiceDictationIfActive() {
+        speechInput.stopListening()
+    }
+
+    func toggleCompanionTTSMute() {
+        if settingsStore.settings.ttsBackend == .off {
+            settingsStore.settings.ttsBackend = .edgeTTS
+        } else {
+            onBargeIn?()
+            settingsStore.settings.ttsBackend = .off
+        }
     }
 
     var assistantDisplayName: String {
@@ -862,6 +892,8 @@ final class CardSessionCoordinator {
 
         let latestActionTag = history.last(where: { $0.role == .user })?.actionTag
         let turnStartedAt = Date()
+        stopVoiceDictationIfActive()
+        onSpeechTurnBegan?(latestActionTag)
         // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
         let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
         if latestActionTag != "translate" && settingsStore.settings.companionPersonaEnabled {
@@ -916,6 +948,7 @@ final class CardSessionCoordinator {
                         }
                         if !filtered.content.isEmpty {
                             self.pendingContentDelta.append(contentsOf: filtered.content)
+                            self.onSpeechDelta?(filtered.content, latestActionTag)
                             self.scheduleFlush()
                         }
                     case .externalSessionID(let cid):
@@ -933,6 +966,7 @@ final class CardSessionCoordinator {
                 let tail = self.moodFilter.finish()
                 if !tail.content.isEmpty {
                     self.pendingContentDelta.append(contentsOf: tail.content)
+                    self.onSpeechDelta?(tail.content, latestActionTag)
                 }
                 self.flushBufferedDeltas()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
@@ -942,6 +976,7 @@ final class CardSessionCoordinator {
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
                 self.onAssistantFinished?()
+                self.onSpeechTurnFinished?(latestActionTag)
                 let finalText = self.messages.first(where: { $0.id == targetID })?.displayText ?? ""
                 self.onTurnCompleted?(TurnCompletionInfo(
                     durationSeconds: max(0, Date().timeIntervalSince(turnStartedAt)),
@@ -954,6 +989,7 @@ final class CardSessionCoordinator {
                 let tail = self.moodFilter.finish()
                 if !tail.content.isEmpty {
                     self.pendingContentDelta.append(contentsOf: tail.content)
+                    self.onSpeechDelta?(tail.content, latestActionTag)
                 }
                 self.flushBufferedDeltas()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
@@ -963,6 +999,7 @@ final class CardSessionCoordinator {
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
                 self.onAssistantFinished?()
+                self.onSpeechTurnFinished?(latestActionTag)
                 let finalText = self.messages.first(where: { $0.id == targetID })?.displayText ?? ""
                 self.onTurnCompleted?(TurnCompletionInfo(
                     durationSeconds: max(0, Date().timeIntervalSince(turnStartedAt)),

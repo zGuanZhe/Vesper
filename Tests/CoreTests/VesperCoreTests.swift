@@ -758,4 +758,41 @@ struct VesperCoreTests {
             now: now
         ) == .ignore)
     }
+
+    @Test("TTSSentenceSplitter splits streaming Chinese prose cleanly while skipping code fences and URLs")
+    func ttsSentenceSplitterBehavior() {
+        var splitter = TTSSentenceSplitter()
+        let c1 = splitter.push("你好呀，**观**！")
+        #expect(c1 == ["你好呀，观！"])
+
+        let c2 = splitter.push("请看 [文档](https://example.com) 的说明：```swift\nlet x = 1\n``` 这样就干净多啦")
+        #expect(c2 == ["请看 文档 的说明："])
+
+        let tail = splitter.finish()
+        #expect(tail == ["这样就干净多啦"])
+    }
+
+    @Test("ObsidianArchiver exports Phase D companion keepsake diary card cleanly")
+    func companionDiaryCardExport() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-diary-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let url = try ObsidianArchiver.archiveCompanionDiaryCard(
+            characterName: "Hiyori",
+            userName: "观",
+            affect: AffectiveSnapshot(valence: 0.60, energy: 0.75, warmth: 0.82),
+            entries: [
+                AgySoulBridge.JournalEntry(id: "e1", date: "2026-12-24", content: "一起跑通了语音与真口型。", tags: ["里程碑"], pinned: true)
+            ],
+            sharedFacts: "偏好轻量原生的 macOS 工具",
+            coreImpressions: "喜欢安静克制的陪伴感",
+            directoryPath: tmpDir.path
+        )
+        let md = try String(contentsOf: url, encoding: .utf8)
+        #expect(md.contains("type: vesper-companion-diary"))
+        #expect(md.contains("affect_warmth: 82"))
+        #expect(md.contains("📌 **2026-12-24**：一起跑通了语音与真口型。"))
+        #expect(md.contains("偏好轻量原生的 macOS 工具"))
+    }
 }

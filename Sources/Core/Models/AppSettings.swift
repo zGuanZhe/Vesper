@@ -54,6 +54,33 @@ public enum CompanionProactivity: String, CaseIterable, Sendable, Codable, Ident
     }
 }
 
+public enum TTSBackendKind: String, CaseIterable, Sendable, Codable, Identifiable {
+    case off
+    case edgeTTS
+    case openAISpeech
+    case systemVoice
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "静音"
+        case .edgeTTS: return "Edge 轻声"
+        case .openAISpeech: return "OpenAI / MLX"
+        case .systemVoice: return "系统离线"
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .off: return "关闭语音播报，仅保留流畅文本口型动画"
+        case .edgeTTS: return "零本地内存 · 免费微软神经语音（推荐 zh-CN-XiaoyiNeural / XiaoxiaoNeural）"
+        case .openAISpeech: return "兼容 /v1/audio/speech，可直连本地 Qwen3-TTS (mlx-audio) 克隆音色或云端 TTS"
+        case .systemVoice: return "纯离线 macOS 原生语音兜底（Tingting / Meijia / Kyoko）"
+        }
+    }
+}
+
 public struct AppSettings: Sendable, Codable, Equatable {
     public var baseURL: String
     public var defaultModel: String
@@ -85,12 +112,19 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var companionMemoryEnabled: Bool
     public var companionProactivity: CompanionProactivity
     public var obsidianArchiveDirectory: String
+    public var ttsBackend: TTSBackendKind
+    public var ttsVoice: String
+    public var ttsSpeechBaseURL: String
+    public var ttsSpeechModel: String
+    public var ttsSpeechRate: Double
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
     public static let defaultModelID = "deepseek-v4.1-flash"
     public static let defaultAntigravityBinary = "/opt/homebrew/bin/agy"
     public static let defaultAntigravityModel = "Gemini Neon (Medium)"
     public static let defaultObsidianArchiveDirectory = "~/Obsidian/Note/AIcowork/Vesper归档"
+    public static let defaultTTSVoice = "zh-CN-XiaoyiNeural"
+    public static let defaultTTSSpeechModel = "tts-1"
 
     public init(
         baseURL: String = AppSettings.defaultBaseURL,
@@ -122,7 +156,12 @@ public struct AppSettings: Sendable, Codable, Equatable {
         syncAgySoulCard: Bool = true,
         companionMemoryEnabled: Bool = true,
         companionProactivity: CompanionProactivity = .occasional,
-        obsidianArchiveDirectory: String = AppSettings.defaultObsidianArchiveDirectory
+        obsidianArchiveDirectory: String = AppSettings.defaultObsidianArchiveDirectory,
+        ttsBackend: TTSBackendKind = .edgeTTS,
+        ttsVoice: String = AppSettings.defaultTTSVoice,
+        ttsSpeechBaseURL: String = "",
+        ttsSpeechModel: String = AppSettings.defaultTTSSpeechModel,
+        ttsSpeechRate: Double = 1.0
     ) {
         self.baseURL = baseURL
         self.defaultModel = defaultModel
@@ -154,6 +193,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.companionMemoryEnabled = companionMemoryEnabled
         self.companionProactivity = companionProactivity
         self.obsidianArchiveDirectory = obsidianArchiveDirectory
+        self.ttsBackend = ttsBackend
+        self.ttsVoice = ttsVoice
+        self.ttsSpeechBaseURL = ttsSpeechBaseURL
+        self.ttsSpeechModel = ttsSpeechModel
+        self.ttsSpeechRate = ttsSpeechRate
     }
 
     public init(from decoder: Decoder) throws {
@@ -188,6 +232,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.companionMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionMemoryEnabled) ?? true
         self.companionProactivity = try c.decodeIfPresent(CompanionProactivity.self, forKey: .companionProactivity) ?? .occasional
         self.obsidianArchiveDirectory = try c.decodeIfPresent(String.self, forKey: .obsidianArchiveDirectory) ?? Self.defaultObsidianArchiveDirectory
+        self.ttsBackend = try c.decodeIfPresent(TTSBackendKind.self, forKey: .ttsBackend) ?? .edgeTTS
+        self.ttsVoice = try c.decodeIfPresent(String.self, forKey: .ttsVoice) ?? Self.defaultTTSVoice
+        self.ttsSpeechBaseURL = try c.decodeIfPresent(String.self, forKey: .ttsSpeechBaseURL) ?? ""
+        self.ttsSpeechModel = try c.decodeIfPresent(String.self, forKey: .ttsSpeechModel) ?? Self.defaultTTSSpeechModel
+        self.ttsSpeechRate = try c.decodeIfPresent(Double.self, forKey: .ttsSpeechRate) ?? 1.0
     }
 
     public func effectiveModel(forVision: Bool) -> String {

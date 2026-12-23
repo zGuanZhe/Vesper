@@ -66,14 +66,7 @@ final class CardWorkspaceManager {
     }
 
     func togglePrimaryFromHotkey() {
-        let companionAnchor: NSRect?
-        if settingsStore.settings.companionEnabled,
-           settingsStore.settings.companionAnchorMode == .aboveCompanion,
-           let frame = companionHeadAnchorProvider?() {
-            companionAnchor = frame
-        } else {
-            companionAnchor = nil
-        }
+        let companionAnchor = companionHeadAnchorProvider?()
 
         primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
         if primaryController.isVisible {
@@ -101,7 +94,8 @@ final class CardWorkspaceManager {
     }
 
     func triggerOCRCapture() {
-        primaryController.triggerOCRCapture { [weak self] in
+        let companionAnchor = companionHeadAnchorProvider?()
+        primaryController.triggerOCRCapture(preferredCompanionFrame: companionAnchor) { [weak self] in
             guard let self else { return }
             if self.primaryController.isVisible {
                 self.ensureInRibbon(self.primaryController.coordinator.windowID)

@@ -129,14 +129,6 @@ struct SettingsView: View {
                         onCompanionVisibilityChange()
                     }
 
-                Picker("⌥A 聊天框弹出位置", selection: $settingsStore.settings.companionAnchorMode) {
-                    ForEach(CompanionAnchorMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!settingsStore.settings.companionEnabled)
-
                 Toggle("启用 Hiyori 伴侣人设（翻译自动隔离，只出纯译文）", isOn: $settingsStore.settings.companionPersonaEnabled)
                 Toggle("发送消息默认自动附带当前屏幕截图（⌘I）", isOn: $settingsStore.settings.autoAttachScreenOnSend)
             }

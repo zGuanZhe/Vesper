@@ -13,6 +13,7 @@ final class CardPanelController {
     private var squeezedWidthOverride: CGFloat?
     private var growsUpwardAnchor: Bool = false
     private var isCompanionDocked: Bool = false
+    private var hideGeneration: UInt64 = 0
     private var selectionProbeTask: Task<Void, Never>?
     private nonisolated(unsafe) var reduceTransparencyObserver: NSObjectProtocol?
     private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
@@ -167,14 +168,17 @@ final class CardPanelController {
         resizePanelToFit(height: lastDesiredHeight, animated: true)
     }
 
-    /// ⌥A always initiates a fresh conversation (saving the previous one for ⌘Z restore).
-    /// Pressing ⌥A again while already on an empty focused card smoothly dismisses it.
+    /// ⌥A always initiates a fresh conversation directly above the companion's head
+    /// (saving the previous one for ⌘Z restore). Pressing ⌥A again on an empty focused card dismisses it.
     func startNewConversationFromHotkey(preferredCompanionFrame: NSRect? = nil) {
         if let panel, panel.isVisible {
             if !coordinator.hasActiveContent && !coordinator.isStreaming {
                 if panel.isKeyWindow {
                     hide()
                 } else {
+                    if let preferredCompanionFrame {
+                        repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
+                    }
                     panel.makeKeyAndOrderFront(nil)
                     focusComposer()
                 }
@@ -183,10 +187,13 @@ final class CardPanelController {
             coordinator.startNewConversation()
             if let preferredCompanionFrame {
                 repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
+                panel.makeKeyAndOrderFront(nil)
+                focusComposer()
+            } else {
+                panel.makeKeyAndOrderFront(nil)
+                focusComposer()
+                resizePanelToFit(height: lastDesiredHeight, animated: true)
             }
-            panel.makeKeyAndOrderFront(nil)
-            focusComposer()
-            resizePanelToFit(height: lastDesiredHeight, animated: true)
             return
         }
 
@@ -235,7 +242,9 @@ final class CardPanelController {
 
     private func repositionAbove(companionFrame: NSRect, animated: Bool) {
         guard let panel else { return }
-        let size = panel.frame.size
+        let targetWidth = preferredWidth
+        let targetHeight = min(max(lastDesiredHeight, GlassTokens.minPanelHeight), GlassTokens.maxPanelHeight)
+        let size = CGSize(width: targetWidth, height: targetHeight)
         let center = CGPoint(x: companionFrame.midX, y: companionFrame.midY)
         let visible = (screenContaining(point: center) ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -313,6 +322,8 @@ final class CardPanelController {
             width: currentFrame.width,
             height: currentFrame.height
         )
+        hideGeneration &+= 1
+        let expectedGen = hideGeneration
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = reduceMotion ? 0.06 : 0.16
@@ -321,14 +332,18 @@ final class CardPanelController {
             panel.animator().setFrame(targetFrame, display: true)
         }, completionHandler: { [weak self, weak panel] in
             MainActor.assumeIsolated {
+                guard let self, self.hideGeneration == expectedGen else { return }
                 panel?.orderOut(nil)
                 panel?.alphaValue = 1
-                self?.onDidHide?()
+                self.onDidHide?()
             }
         })
     }
 
-    func triggerOCRCapture(onVisibilityChange: @escaping @MainActor () -> Void = {}) {
+    func triggerOCRCapture(
+        preferredCompanionFrame: NSRect? = nil,
+        onVisibilityChange: @escaping @MainActor () -> Void = {}
+    ) {
         let wasVisible = isVisible
         if wasVisible {
             panel?.orderOut(nil)
@@ -337,17 +352,25 @@ final class CardPanelController {
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let presentAtAnchor: (Bool) -> Void = { shouldFocus in
+                if let preferredCompanionFrame {
+                    self.showAbove(companionFrame: preferredCompanionFrame, focusComposer: shouldFocus)
+                } else {
+                    self.show(focusComposer: shouldFocus)
+                }
+            }
+
             do {
                 guard let capture = try await ScreenOCRService.shared.captureRegion() else {
                     if wasVisible {
-                        self.show(focusComposer: false)
+                        presentAtAnchor(false)
                         onVisibilityChange()
                     }
                     return
                 }
 
                 self.coordinator.beginOCRCaptureState()
-                self.show(near: capture.releasePoint, focusComposer: false)
+                presentAtAnchor(false)
                 onVisibilityChange()
 
                 let text = try await ScreenOCRService.recognizeText(in: capture.image)
@@ -356,7 +379,7 @@ final class CardPanelController {
             } catch {
                 self.coordinator.cancelOCRCapture()
                 self.coordinator.errorMessage = "截图识别失败：\(error.localizedDescription)"
-                self.show(focusComposer: false)
+                presentAtAnchor(false)
                 onVisibilityChange()
             }
         }
@@ -389,6 +412,7 @@ final class CardPanelController {
         size: CGSize,
         focusComposer shouldFocus: Bool
     ) {
+        hideGeneration &+= 1
         if !panel.isVisible {
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             let startFrame = NSRect(

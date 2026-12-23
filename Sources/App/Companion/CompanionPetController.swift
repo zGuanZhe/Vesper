@@ -64,10 +64,10 @@ final class CompanionPetController: NSObject {
         return panel.frame
     }
 
-    /// Head-top anchor rectangle at the bottom-left corner so ⌥A cards sit right above Hiyori's hair
-    /// even when the user adjusts her vertical offset downward.
-    var headAnchorFrame: NSRect? {
-        guard let frame = currentFrame else { return nil }
+    /// Head-top anchor rectangle at the bottom-left corner so ⌥A and ⌥S cards always open
+    /// directly above Hiyori's hair even across Spaces or before the panel finishes showing.
+    var headAnchorFrame: NSRect {
+        let frame = currentFrame ?? bottomLeftCornerRect()
         let offset = min(max(settingsStore.settings.companionVerticalOffset, 0.0), 0.40)
         let topInset = frame.height * offset + 6
         return NSRect(
@@ -175,8 +175,8 @@ final class CompanionPetController: NSObject {
                 completionHandler: nil
             )
         }
-        if let panel, panel.isVisible, let anchor = headAnchorFrame {
-            onCompanionMoved?(anchor)
+        if let panel, panel.isVisible {
+            onCompanionMoved?(headAnchorFrame)
         }
     }
 
@@ -194,8 +194,8 @@ final class CompanionPetController: NSObject {
         guard let panel else { return }
         let target = bottomLeftCornerRect()
         panel.setFrame(target, display: true)
-        if panel.isVisible, let anchor = headAnchorFrame {
-            onCompanionMoved?(anchor)
+        if panel.isVisible {
+            onCompanionMoved?(headAnchorFrame)
         }
     }
 

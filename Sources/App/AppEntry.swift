@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 import VesperCore
 
@@ -15,6 +16,8 @@ struct VesperApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let whisperLogger = Logger(subsystem: "com.guan.Vesper", category: "whisper")
+
     private let settingsStore = SettingsStore.shared
     private let workspace = CardWorkspaceManager()
     private let companion = CompanionPetController()
@@ -145,11 +148,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         companion.syncWithSettings()
         companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+        whisperController.updateAppearance(settingsStore.settings.appearance)
         syncCompanionMenuTitle()
+        settingsStore.reconcileLaunchAtLogin()
+        scheduleStartupGreetingIfNeeded()
         ScreenOCRService.shared.warmUpIfStale()
     }
 
     // MARK: - Phase B Restrained Proactive Companion
+
+    private func scheduleStartupGreetingIfNeeded() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.settingsStore.settings.companionEnabled,
+                      self.settingsStore.settings.companionPersonaEnabled else { return }
+                let context = self.ambientMonitor.currentFlowContext(isChatCardOpen: self.workspace.hasAnyVisibleCard)
+                let userName = AgySoulBridge.loadSnapshot()?.userName ?? "观"
+                guard let whisper = self.affectiveEngine.evaluateStartupGreeting(
+                    context: context,
+                    proactivity: self.settingsStore.settings.companionProactivity,
+                    userName: userName
+                ) else {
+                    Self.whisperLogger.info("startupGreeting skipped (proactivity=\(self.settingsStore.settings.companionProactivity.rawValue, privacy: .public), focusProtected=\(context.isFocusProtected))")
+                    return
+                }
+                if context.isTypingRecently {
+                    Self.whisperLogger.info("startupGreeting deferred for typing")
+                    self.scheduleDeferredExternalWhisper(whisper, remainingRetries: 3)
+                } else {
+                    self.presentWhisper(whisper)
+                    self.companion.applyAffectiveBaseline(self.affectiveEngine.live2DBaseline())
+                }
+            }
+        }
+    }
 
     private func handleTurnCompleted(_ info: TurnCompletionInfo) {
         guard info.actionTag != "translate" else { return }
@@ -242,12 +275,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
         switch reaction {
         case .ignore:
-            break
+            Self.whisperLogger.info("externalEvent \(event.kind.rawValue, privacy: .public) -> ignore")
         case .subtleMoodOnly(let mood):
+            Self.whisperLogger.info("externalEvent \(event.kind.rawValue, privacy: .public) dur=\(event.durationSeconds ?? -1) fg=\(self.ambientMonitor.frontmostBundleID, privacy: .public) -> subtleMood(\(mood.rawValue, privacy: .public))")
             companion.triggerMood(mood, durationMs: 3600, isExplicit: false)
         case .whisper(let whisper):
             presentWhisper(whisper)
         case .deferForTyping(let whisper):
+            Self.whisperLogger.info("externalEvent \(event.kind.rawValue, privacy: .public) -> deferForTyping")
             scheduleDeferredExternalWhisper(whisper, remainingRetries: 3)
         }
     }
@@ -280,18 +315,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func previewWhisperFromSettings() {
         guard settingsStore.settings.companionEnabled else { return }
         let soul = settingsStore.settings.syncAgySoulCard ? AgySoulBridge.loadSnapshot() : nil
-        let sampleText: String
-        if let topic = AffectiveStateEngine.extractRecentMemoryTopic(from: soul) {
-            sampleText = "呜姆……刚翻到手账里的「\(topic)」，点击这个气泡就能直接跟我接着聊喔～"
-        } else {
-            sampleText = "欸嘿～这种轻语气泡不会抢你的输入焦点，几秒后自己淡掉，点一下就能展开聊天喔。"
-        }
-        presentWhisper(CompanionWhisper(
-            kind: .manualPreview,
-            message: sampleText,
-            mood: .happy,
-            displayDuration: 6.2
-        ))
+        let topic = AffectiveStateEngine.extractRecentMemoryTopic(from: soul)
+        presentWhisper(affectiveEngine.makePreviewWhisper(topic: topic))
     }
 
     private func setupMainMenu() {
@@ -442,6 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             voiceCoordinator: voiceCoordinator,
             onAppearanceChange: { [weak self] mode in
                 self?.workspace.updateAppearance(mode)
+                self?.whisperController.updateAppearance(mode)
             },
             onCompanionVisibilityChange: { [weak self] in
                 self?.companion.syncWithSettings()

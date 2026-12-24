@@ -56,20 +56,20 @@ enum GlassMaterialKind: String, CaseIterable, Identifiable {
 final class GlassTuningConfig {
     static let shared = GlassTuningConfig()
 
-    // Default tuned toward Apple Spotlight's smoked clear Liquid Glass (no double rim, no flat sticker fill).
-    var backdropMode: GlassBackdropMode = .clearOverMaterial
+    // Default tuned toward clean single-layer native Liquid Glass (zero double-rim / dark bezel artifacts).
+    var backdropMode: GlassBackdropMode = .regular
     var materialKind: GlassMaterialKind = .hudWindow
-    var materialAlpha: Double = 0.62
+    var materialAlpha: Double = 0.0
     var tintAlpha: Double = 0.0
-    var tintGray: Double = 0.08
-    var scrimAlpha: Double = 0.16
-    var wellAlpha: Double = 0.22
+    var tintGray: Double = 0.12
+    var scrimAlpha: Double = 0.06
+    var wellAlpha: Double = 0.20
     var cornerRadius: Double = 24
     var showCustomRim: Bool = false
     var useInnerGlassButtons: Bool = false
     var prominentSolidFill: Bool = false
     var interactiveGlass: Bool = true
-    var controlBorderAlpha: Double = 0.16
+    var controlBorderAlpha: Double = 0.14
 
     var onChange: (() -> Void)?
 

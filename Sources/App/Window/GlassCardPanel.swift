@@ -35,7 +35,9 @@ final class GlassCardPanel: NSPanel {
 
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // NSGlassEffectView renders its own native Liquid Glass edge & soft elevation on macOS 26/27;
+        // AppKit's window shadow adds a dark bezel outline around curved glass edges.
+        hasShadow = false
         level = .floating
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
@@ -58,6 +60,9 @@ final class GlassCardPanel: NSPanel {
         materialView.translatesAutoresizingMaskIntoConstraints = false
 
         glassView.translatesAutoresizingMaskIntoConstraints = false
+        glassView.wantsLayer = true
+        glassView.layer?.borderWidth = 0
+        glassView.layer?.borderColor = nil
         glassView.contentView = hostingView
 
         containerView.addSubview(materialView)
@@ -113,7 +118,8 @@ final class GlassCardPanel: NSPanel {
         if tuning.tintAlpha > 0.001 {
             glassView.tintColor = NSColor(white: CGFloat(tuning.tintGray), alpha: CGFloat(tuning.tintAlpha))
         } else {
-            glassView.tintColor = nil
+            // Subtle twilight-lavender whisper tint so cards harmonize with Vesper's palette without muddy gray.
+            glassView.tintColor = NSColor(red: 0.44, green: 0.30, blue: 0.74, alpha: 0.07)
         }
 
         if #available(macOS 27.0, *) {

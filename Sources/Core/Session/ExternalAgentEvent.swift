@@ -145,8 +145,11 @@ public extension AffectiveStateEngine {
             // Update affective state gently regardless of whisper suppression.
             _ = recordMood(isFailure ? .curious : .star, at: now)
 
-            // If the user is already staring straight at Antigravity Desktop, stay unobtrusive!
-            if isUserAlreadyWatchingTarget {
+            // If the user is already watching the target app, stay quiet on short completions
+            // while still gently surfacing failures or genuinely long runs.
+            let foregroundWhisperThreshold: Double = (proactivity == .lively) ? 15.0 : 45.0
+            let shouldWhisperInForeground = isFailure || ((event.durationSeconds ?? 0) >= foregroundWhisperThreshold)
+            if isUserAlreadyWatchingTarget && !shouldWhisperInForeground {
                 return .subtleMoodOnly(isFailure ? .curious : .happy)
             }
 
@@ -164,22 +167,45 @@ public extension AffectiveStateEngine {
 
             let sourceName = event.source.displayName
             let titleText = ExternalAgentEvent.cleanTaskTitle(event.taskTitle)
+            let durationLabel = AffectiveStateEngine.formatCompactDuration(event.durationSeconds)
+            let isLongRun = (event.durationSeconds ?? 0) >= 55
             let message: String
             let mood: CompanionMood
+
             if isFailure {
-                if let titleText {
-                    message = "\(sourceName) 那边「\(titleText)」好像卡住停下来了呢……要去看看吗？"
-                } else {
-                    message = "\(sourceName) 那边的任务好像遇到点小状况停住了呢。"
-                }
-                mood = .tears
-            } else {
-                if let titleText {
-                    message = "\(sourceName) 那边「\(titleText)」跑完啦，欸嘿～"
-                } else {
-                    message = "\(sourceName) 那边的任务跑完啦，欸嘿～"
-                }
+                let failLines = [
+                    "好像卡住了，去看看吧。",
+                    "嗯？中途停下来了……",
+                    "没跑通呢，去瞧一眼？",
+                    "那边报错停住了。",
+                    "好像出问题了……要我陪你看看吗？",
+                    "停在这里没动了呢。"
+                ]
+                message = pickLine(key: "ext.fail", candidates: failLines)
+                mood = .curious
+            } else if isLongRun {
+                let longDoneLines = [
+                    "等好久呀，终于跑完了。",
+                    "那边刚停下来，可以去看了。",
+                    "久等啰，这一轮弄好了。",
+                    "嗯，总算完了呢。",
+                    "跑完啦，可算没白等。",
+                    "好长一段……弄好了喔。"
+                ]
+                message = pickLine(key: "ext.done.long", candidates: longDoneLines)
                 mood = .star
+            } else {
+                let doneLines = [
+                    "那边弄完啦。",
+                    "好啰，去看看？",
+                    "停下来了，应该成了。",
+                    "嗯，这边跑完了。",
+                    "弄好啦，要不要扫一眼？",
+                    "好了，顺顺当当的。",
+                    "跑完啦，比想的快呢。"
+                ]
+                message = pickLine(key: "ext.done", candidates: doneLines)
+                mood = .happy
             }
 
             let whisper = CompanionWhisper(
@@ -187,9 +213,11 @@ public extension AffectiveStateEngine {
                 message: message,
                 mood: mood,
                 displayDuration: 6.8,
-                followUpHint: titleText.map { "刚才 \(sourceName) 那边的「\($0)」已经跑完啦，我们接着聊？" },
+                followUpHint: titleText.map { "刚才那边的「\($0)」停下来了，帮我一起看看？" },
                 targetBundleID: targetBundle,
-                sourceLabel: sourceName
+                sourceLabel: sourceName,
+                topicLabel: titleText,
+                durationLabel: durationLabel
             )
 
             // Hard flow guards: fullscreen, DND, or open Vesper chat card stay strictly silent.

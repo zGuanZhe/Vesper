@@ -636,7 +636,8 @@ struct VesperCoreTests {
         #expect(engine.evaluateWakeGreeting(awaySeconds: 300, context: calm, proactivity: .occasional, now: t0) == nil)
         let wake = engine.evaluateWakeGreeting(awaySeconds: 1800, context: calm, proactivity: .occasional, userName: "观", now: t0)
         #expect(wake?.kind == .wakeGreeting)
-        #expect(wake?.message.contains("欢迎回来，观") == true)
+        #expect(wake?.sourceLabel == "Hiyori")
+        #expect(wake?.message.isEmpty == false)
 
         // Long Antigravity task completion triggers after cooldown.
         let t1 = t0.addingTimeInterval(60)
@@ -661,6 +662,17 @@ struct VesperCoreTests {
         let revisit = engine.evaluateMemoryRevisit(soulSnapshot: soul, context: calm, proactivity: .occasional, now: t2)
         #expect(revisit?.kind == .memoryRevisit)
         #expect(revisit?.followUpHint != nil)
+
+        // Coding pauses (e.g. reading docs / thinking in editor) also allow restrained memory revisit after cooldown.
+        let codingCalm = AmbientFlowContext(frontmostCategory: .coding, idleSeconds: 60)
+        let t3 = t2.addingTimeInterval(3000)
+        #expect(engine.evaluateMemoryRevisit(soulSnapshot: soul, context: codingCalm, proactivity: .occasional, now: t3)?.kind == .memoryRevisit)
+
+        // Startup greeting triggers only after genuine absence from persisted timestamp.
+        let longAbsentEngine = AffectiveStateEngine(initialState: AffectiveSnapshot(lastUpdatedAt: t0.addingTimeInterval(-1800)))
+        #expect(longAbsentEngine.evaluateStartupGreeting(context: calm, proactivity: .occasional, userName: "观", now: t0)?.kind == .wakeGreeting)
+        let recentEngine = AffectiveStateEngine(initialState: AffectiveSnapshot(lastUpdatedAt: t0.addingTimeInterval(-30)))
+        #expect(recentEngine.evaluateStartupGreeting(context: calm, proactivity: .occasional, userName: "观", now: t0) == nil)
     }
 
     @Test("AmbientAppCategory classifies common macOS apps cleanly")
@@ -698,7 +710,7 @@ struct VesperCoreTests {
         let engine = AffectiveStateEngine()
         let calm = AmbientFlowContext(frontmostCategory: .browsing, idleSeconds: 15)
 
-        // Already staring at Antigravity Desktop -> subtle mood only, zero redundant popup.
+        // Already staring at Antigravity Desktop -> short completion stays subtle mood only.
         let fg = engine.evaluateExternalAgentEvent(
             event,
             frontmostBundleID: "com.google.antigravity",
@@ -708,6 +720,54 @@ struct VesperCoreTests {
             now: now
         )
         #expect(fg == .subtleMoodOnly(.happy))
+
+        // Long foreground run (>= 45s on .occasional) or failure still gently surfaces a whisper.
+        let fgLongEvent = ExternalAgentEvent(
+            source: .antigravity,
+            surface: "desktop",
+            kind: .turnCompleted,
+            taskTitle: "完整构建验证",
+            durationSeconds: 52,
+            bundleIdentifier: "com.google.antigravity",
+            timestamp: now
+        )
+        if case .whisper(let w) = engine.evaluateExternalAgentEvent(
+            fgLongEvent,
+            frontmostBundleID: "com.google.antigravity",
+            isVesperStreamingCLI: false,
+            context: calm,
+            proactivity: .occasional,
+            now: now
+        ) {
+            #expect(w.topicLabel == "完整构建验证")
+            #expect(w.durationLabel == "52s")
+            #expect(!w.message.isEmpty)
+        } else {
+            Issue.record("Expected whisper for long foreground completion")
+        }
+
+        let fgFailEvent = ExternalAgentEvent(
+            source: .antigravity,
+            surface: "desktop",
+            kind: .turnFailed,
+            taskTitle: "编译失败",
+            durationSeconds: 6,
+            bundleIdentifier: "com.google.antigravity",
+            timestamp: now
+        )
+        if case .whisper(let w) = engine.evaluateExternalAgentEvent(
+            fgFailEvent,
+            frontmostBundleID: "com.google.antigravity",
+            isVesperStreamingCLI: false,
+            context: calm,
+            proactivity: .occasional,
+            now: now
+        ) {
+            #expect(w.topicLabel == "编译失败")
+            #expect(w.mood == .curious)
+        } else {
+            Issue.record("Expected whisper for foreground failure")
+        }
 
         // Switched away to Safari -> pops non-activating whisper pointing back to Antigravity.
         let bg = engine.evaluateExternalAgentEvent(
@@ -721,9 +781,19 @@ struct VesperCoreTests {
         if case .whisper(let w) = bg {
             #expect(w.targetBundleID == "com.google.antigravity")
             #expect(w.sourceLabel == "Antigravity")
-            #expect(w.message.contains("重构 Vesper 任务桥接"))
+            #expect(w.topicLabel == "重构 Vesper 任务桥接")
+            #expect(w.durationLabel == "25s")
         } else {
             Issue.record("Expected whisper reaction when user is in another app, got \(bg)")
+        }
+
+        // Line rotation never repeats the exact previous line back-to-back.
+        let pool = ["A", "B", "C", "D"]
+        var prev = engine.pickLine(key: "unit.rotate", candidates: pool)
+        for _ in 0..<12 {
+            let next = engine.pickLine(key: "unit.rotate", candidates: pool)
+            #expect(next != prev)
+            prev = next
         }
 
         // Actively typing -> defers politely instead of interrupting keystrokes.

@@ -174,8 +174,8 @@ struct UnifiedCardView: View {
                 RoundedRectangle(cornerRadius: CGFloat(tuning.cornerRadius), style: .continuous)
                     .fill(
                         colorScheme == .dark
-                            ? Color(red: 0.08, green: 0.06, blue: 0.14).opacity(tuning.scrimAlpha)
-                            : Color(red: 0.97, green: 0.95, blue: 1.0).opacity(tuning.scrimAlpha)
+                            ? Color(red: 0.14, green: 0.09, blue: 0.24).opacity(tuning.scrimAlpha)
+                            : Color(red: 0.97, green: 0.94, blue: 1.0).opacity(tuning.scrimAlpha)
                     )
                 GeometryReader { geo in
                     Color.clear
@@ -242,8 +242,11 @@ struct UnifiedCardView: View {
                         Text(coordinator.assistantDisplayName)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .allowsHitTesting(false)
 
                 if coordinator.branchMetadata == nil {
@@ -428,7 +431,7 @@ struct UnifiedCardView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .frame(maxWidth: 112, alignment: .leading)
         .help("切换对话引擎（极速网关 / Antigravity）与模型")
     }
 

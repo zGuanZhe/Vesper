@@ -145,6 +145,10 @@ public struct CompanionWhisper: Sendable, Equatable {
     public let targetBundleID: String?
     /// Optional compact source badge label shown subtly inside the whisper (e.g. `"Antigravity"`).
     public let sourceLabel: String?
+    /// Optional concise task/topic snippet displayed in the eyebrow strip instead of jammed into prose.
+    public let topicLabel: String?
+    /// Optional compact duration badge (e.g. `"1m 05s"`).
+    public let durationLabel: String?
 
     public init(
         kind: WhisperTriggerKind,
@@ -153,7 +157,9 @@ public struct CompanionWhisper: Sendable, Equatable {
         displayDuration: TimeInterval = 6.0,
         followUpHint: String? = nil,
         targetBundleID: String? = nil,
-        sourceLabel: String? = nil
+        sourceLabel: String? = nil,
+        topicLabel: String? = nil,
+        durationLabel: String? = nil
     ) {
         self.kind = kind
         self.message = message
@@ -162,6 +168,8 @@ public struct CompanionWhisper: Sendable, Equatable {
         self.followUpHint = followUpHint
         self.targetBundleID = targetBundleID
         self.sourceLabel = sourceLabel
+        self.topicLabel = topicLabel
+        self.durationLabel = durationLabel
     }
 }
 
@@ -171,8 +179,10 @@ public final class AffectiveStateEngine: @unchecked Sendable {
     private let lock = NSLock()
     private let persistenceURL: URL?
     private var state: AffectiveSnapshot
+    public let persistedLastUpdatedAt: Date?
     private var lastWhisperAt: Date?
     private var lastMemoryRevisitAt: Date?
+    private var lastPickedIndices: [String: Int] = [:]
 
     public init(
         initialState: AffectiveSnapshot? = nil,
@@ -181,10 +191,13 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         self.persistenceURL = persistenceURL
         if let initialState {
             self.state = initialState
+            self.persistedLastUpdatedAt = initialState.lastUpdatedAt
         } else if let persistenceURL, let loaded = Self.load(from: persistenceURL) {
             self.state = loaded
+            self.persistedLastUpdatedAt = loaded.lastUpdatedAt
         } else {
             self.state = AffectiveSnapshot()
+            self.persistedLastUpdatedAt = nil
         }
     }
 
@@ -332,13 +345,52 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         lock.unlock()
 
         let msg = awaySeconds >= 3600
-            ? "欢迎回来，\(userName)～刚才那会儿我都在安静等你呢。"
-            : "欢迎回来，\(userName)～刚歇了一会儿，感觉轻松些了吗？"
+            ? pickLine(key: "wake.long", candidates: Self.longAbsenceGreetings(userName: userName))
+            : pickLine(key: "wake.short", candidates: Self.shortAbsenceGreetings(userName: userName))
         return CompanionWhisper(
             kind: .wakeGreeting,
             message: msg,
             mood: .happy,
-            displayDuration: 6.2
+            displayDuration: 6.2,
+            sourceLabel: "Hiyori"
+        )
+    }
+
+    /// Attempts a gentle startup greeting when Vesper cold-starts after genuine absence
+    /// (for example at macOS login) without spamming rapid dev rebuild restarts.
+    public func evaluateStartupGreeting(
+        context: AmbientFlowContext,
+        proactivity: CompanionProactivity,
+        userName: String = "观",
+        now: Date = Date()
+    ) -> CompanionWhisper? {
+        guard proactivity != .silent else { return nil }
+        guard !context.isChatCardOpen, !context.isFullscreenAppActive, !context.isDoNotDisturbActive else {
+            return nil
+        }
+        guard let lastSeen = persistedLastUpdatedAt else { return nil }
+        let awaySeconds = now.timeIntervalSince(lastSeen)
+        let minAway: TimeInterval = (proactivity == .lively) ? 480 : 1200
+        guard awaySeconds >= minAway else { return nil }
+
+        lock.lock()
+        lastWhisperAt = now
+        applyDecayLocked(to: now)
+        state.energy = max(state.energy, 0.66)
+        state.warmth += 0.05
+        clampStateLocked(at: now)
+        persistLocked()
+        lock.unlock()
+
+        let msg = awaySeconds >= 3600
+            ? pickLine(key: "wake.long", candidates: Self.longAbsenceGreetings(userName: userName))
+            : pickLine(key: "wake.short", candidates: Self.shortAbsenceGreetings(userName: userName))
+        return CompanionWhisper(
+            kind: .wakeGreeting,
+            message: msg,
+            mood: .happy,
+            displayDuration: 6.2,
+            sourceLabel: "Hiyori"
         )
     }
 
@@ -365,12 +417,21 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         persistLocked()
         lock.unlock()
 
-        let label = backend == .antigravity ? "Antigravity 那段任务" : "刚才那段长回复"
+        let source = backend == .antigravity ? "Antigravity" : "Vesper"
+        let candidates = [
+            "写完啦。",
+            "好啰，点开就能看。",
+            "我想好了，来看看？",
+            "弄完了呢，哪里不对再告诉我。",
+            "嗯，整理好了。"
+        ]
         return CompanionWhisper(
             kind: .longTaskCompleted,
-            message: "\(label)跑完啦，欸嘿～点一下我就能直接看结果喔。",
+            message: pickLine(key: "longTask", candidates: candidates),
             mood: .star,
-            displayDuration: 6.5
+            displayDuration: 6.5,
+            sourceLabel: source,
+            durationLabel: Self.formatCompactDuration(durationSeconds)
         )
     }
 
@@ -384,15 +445,16 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         guard canEmitWhisper(kind: .memoryRevisit, context: context, proactivity: proactivity, now: now) else {
             return nil
         }
-        // Only gently surface during light reading/browsing or brief calm pauses (not mid-coding or media).
+        // Only gently surface during light pauses (never interrupt active media playback or messaging).
         guard context.frontmostCategory == .reading
             || context.frontmostCategory == .browsing
             || context.frontmostCategory == .writing
+            || context.frontmostCategory == .coding
             || context.frontmostCategory == .other else {
             return nil
         }
-        // Require a gentle natural pause (idle 45s..240s) so we never interrupt active focus.
-        guard context.idleSeconds >= 45 && context.idleSeconds <= 240 else {
+        // Require a gentle natural pause (idle 30s..300s) so we never interrupt active typing.
+        guard context.idleSeconds >= 30 && context.idleSeconds <= 300 else {
             return nil
         }
         guard let topic = Self.extractRecentMemoryTopic(from: soulSnapshot) else {
@@ -400,7 +462,7 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         }
 
         lock.lock()
-        if let lastMemoryRevisitAt, now.timeIntervalSince(lastMemoryRevisitAt) < (proactivity == .lively ? 1800 : 5400) {
+        if let lastMemoryRevisitAt, now.timeIntervalSince(lastMemoryRevisitAt) < (proactivity == .lively ? 900 : 2700) {
             lock.unlock()
             return nil
         }
@@ -408,13 +470,103 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         lastWhisperAt = now
         lock.unlock()
 
+        let candidates = [
+            "突然想起这事，后来怎么样了？",
+            "这个……后来弄好了吗？",
+            "之前聊到这儿，突然又想起来了。",
+            "还记得这一件吗？有空接着说呀。",
+            "不急的话，等你想起来再继续吧。"
+        ]
         return CompanionWhisper(
             kind: .memoryRevisit,
-            message: "呜姆……刚翻到手账里记着的「\(topic)」，后来顺手收尾了吗？",
+            message: pickLine(key: "memoryRevisit", candidates: candidates),
             mood: .curious,
             displayDuration: 6.8,
-            followUpHint: "关于之前记下的「\(topic)」，我们接着聊聊？"
+            followUpHint: "之前记下的「\(topic)」，我们接着聊聊吧",
+            sourceLabel: "手账",
+            topicLabel: topic
         )
+    }
+
+    /// Builds a varied natural preview whisper so repeated previews never feel mechanical.
+    public func makePreviewWhisper(topic: String?) -> CompanionWhisper {
+        let message: String
+        let topicLabel: String?
+        if let topic, Bool.random() {
+            let withTopic = [
+                "之前记的这个，要不要接着聊？",
+                "突然又想起这一件了。"
+            ]
+            message = pickLine(key: "preview.topic", candidates: withTopic)
+            topicLabel = topic
+        } else {
+            let general = [
+                "嗯，这样能看见了吗？",
+                "这样摆着，应该不挡你吧。",
+                "找我呀？我在呢。",
+                "不打扰你，我就冒个头。",
+                "看我干嘛呀，欸嘿～",
+                "需要的时候叫我就好。"
+            ]
+            message = pickLine(key: "preview.general", candidates: general)
+            topicLabel = nil
+        }
+        return CompanionWhisper(
+            kind: .manualPreview,
+            message: message,
+            mood: .gentle,
+            displayDuration: 6.2,
+            sourceLabel: "Hiyori",
+            topicLabel: topicLabel
+        )
+    }
+
+    /// Picks a candidate line while strictly avoiding repeating the immediately preceding line for `key`.
+    public func pickLine(key: String, candidates: [String]) -> String {
+        guard !candidates.isEmpty else { return "" }
+        guard candidates.count > 1 else { return candidates[0] }
+        lock.lock()
+        let prev = lastPickedIndices[key]
+        var idx = Int.random(in: 0..<candidates.count)
+        if let prev, idx == prev {
+            idx = (idx + 1 + Int.random(in: 0..<(candidates.count - 1))) % candidates.count
+        }
+        lastPickedIndices[key] = idx
+        lock.unlock()
+        return candidates[idx]
+    }
+
+    public static func formatCompactDuration(_ seconds: Double?) -> String? {
+        guard let seconds, seconds >= 1 else { return nil }
+        let total = Int(round(seconds))
+        if total < 60 {
+            return "\(total)s"
+        }
+        let mins = total / 60
+        let secs = total % 60
+        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    }
+
+    private static func longAbsenceGreetings(userName: String) -> [String] {
+        [
+            "欢迎回来，\(userName)～",
+            "回来啦，\(userName)。",
+            "欢迎回来，\(userName)，今天想先弄点什么？",
+            "你回来啰，\(userName)。",
+            "呀，回来啦，\(userName)。",
+            "欢迎回来，\(userName)～我一直都在喔。"
+        ]
+    }
+
+    private static func shortAbsenceGreetings(userName: String) -> [String] {
+        [
+            "回来啦。",
+            "缓过来点了吗，\(userName)？",
+            "歇好了？",
+            "欢迎回来，\(userName)。",
+            "慢慢来就好，不着急。",
+            "刚歇那会儿挺安静的呢。"
+        ]
     }
 
     /// Extracts a compact, natural topic phrase (<= 18 chars) from the latest agy-soul journal entry.

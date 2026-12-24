@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import KeyboardShortcuts
+import ServiceManagement
 import SwiftUI
 import VesperCore
 
@@ -551,9 +552,62 @@ struct SettingsView: View {
                 Toggle("重新打开时保留上次对话", isOn: $settingsStore.settings.restoreLastSessionOnReopen)
                 Toggle("聊天框默认置顶（⌘P）", isOn: $settingsStore.settings.pinnedByDefault)
                 Toggle("登录 macOS 时自动启动", isOn: $settingsStore.settings.launchAtLogin)
+
+                launchAtLoginStatusRow
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            settingsStore.refreshLaunchAtLoginStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            settingsStore.refreshLaunchAtLoginStatus()
+        }
+    }
+
+    @ViewBuilder
+    private var launchAtLoginStatusRow: some View {
+        switch settingsStore.launchAtLoginStatus {
+        case .enabled:
+            Label("已向系统登录项注册", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .requiresApproval:
+            HStack(spacing: 8) {
+                Label("需在系统设置 → 通用 → 登录项与扩展 中允许 Vesper", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Spacer()
+                Button("打开设置") {
+                    settingsStore.openLoginItemsSettings()
+                }
+                .controlSize(.small)
+            }
+        default:
+            if let error = settingsStore.launchAtLoginError {
+                HStack(spacing: 8) {
+                    Label("开机自启注册失败：\(error)", systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Spacer()
+                    Button("重试") {
+                        settingsStore.retryLaunchAtLoginRegistration()
+                    }
+                    .controlSize(.small)
+                }
+            } else if settingsStore.settings.launchAtLogin {
+                HStack(spacing: 8) {
+                    Label("偏好已开启，但系统登录项尚未注册", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("立即注册") {
+                        settingsStore.retryLaunchAtLoginRegistration()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
     }
 
     // MARK: - Permissions Tab

@@ -169,10 +169,14 @@ final class CardPanelController {
     }
 
     /// ⌥A always initiates a fresh conversation directly above the companion's head
-    /// (saving the previous one for ⌘Z restore). Pressing ⌥A again on an empty focused card dismisses it.
-    func startNewConversationFromHotkey(preferredCompanionFrame: NSRect? = nil) {
+    /// (saving the previous one for ⌘Z restore). When `initialContext` is captured from the
+    /// previously frontmost app, it is attached immediately instead of hiding an empty card.
+    func startNewConversationFromHotkey(
+        preferredCompanionFrame: NSRect? = nil,
+        initialContext: CapturedContext? = nil
+    ) {
         if let panel, panel.isVisible {
-            if !coordinator.hasActiveContent && !coordinator.isStreaming {
+            if initialContext == nil && !coordinator.hasActiveContent && !coordinator.isStreaming {
                 if panel.isKeyWindow {
                     hide()
                 } else {
@@ -185,6 +189,9 @@ final class CardPanelController {
                 return
             }
             coordinator.startNewConversation()
+            if let initialContext {
+                coordinator.receiveExternalSelection(initialContext)
+            }
             if let preferredCompanionFrame {
                 repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
                 panel.makeKeyAndOrderFront(nil)
@@ -198,10 +205,16 @@ final class CardPanelController {
         }
 
         coordinator.startNewConversation()
+        if let initialContext {
+            coordinator.receiveExternalSelection(initialContext)
+        }
         if let preferredCompanionFrame {
             showAbove(companionFrame: preferredCompanionFrame, focusComposer: true)
         } else {
             show(near: NSEvent.mouseLocation, focusComposer: true)
+        }
+        if initialContext != nil {
+            resizePanelToFit(height: lastDesiredHeight, animated: true)
         }
     }
 

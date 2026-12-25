@@ -91,8 +91,11 @@ final class CompanionPetController: NSObject {
     /// directly above Hiyori's hair even across Spaces or before the panel finishes showing.
     var headAnchorFrame: NSRect {
         let frame = currentFrame ?? bottomLeftCornerRect()
-        let offset = min(max(settingsStore.settings.companionVerticalOffset, 0.0), 0.40)
-        let topInset = frame.height * offset + 6
+        let baseOffset = min(max(settingsStore.settings.companionVerticalOffset, 0.0), 0.40)
+        let effectiveOffset = settingsStore.settings.companionAccessory == .santaHat
+            ? max(0.04, baseOffset - 0.08)
+            : baseOffset
+        let topInset = frame.height * effectiveOffset + 6
         return NSRect(
             x: frame.origin.x + 12,
             y: frame.origin.y,
@@ -111,6 +114,14 @@ final class CompanionPetController: NSObject {
 
     static var runtimeDirectory: URL {
         companionRootDirectory.appendingPathComponent("runtime", isDirectory: true)
+    }
+
+    static var accessoriesDirectory: URL {
+        companionRootDirectory.appendingPathComponent("accessories", isDirectory: true)
+    }
+
+    static var outfitsDirectory: URL {
+        companionRootDirectory.appendingPathComponent("outfits", isDirectory: true)
     }
 
     static var modelsRootDirectory: URL {
@@ -219,6 +230,48 @@ final class CompanionPetController: NSObject {
                 completionHandler: nil
             )
         }
+    }
+
+    func applyAccessory(_ accessory: CompanionAccessory) {
+        if let webView = panel?.webView {
+            webView.evaluateJavaScript(
+                "window.vesperPet?.setAccessory('\(accessory.rawValue)');",
+                completionHandler: nil
+            )
+        }
+        if let panel, panel.isVisible {
+            onCompanionMoved?(headAnchorFrame)
+        }
+    }
+
+    func applyOutfit(_ outfit: CompanionOutfit, celebrate: Bool = false) {
+        if let webView = panel?.webView {
+            webView.evaluateJavaScript(
+                "window.vesperPet?.setOutfit('\(outfit.rawValue)', \(celebrate ? "true" : "false"));",
+                completionHandler: nil
+            )
+        }
+    }
+
+    func openOutfitsFolder() {
+        try? FileManager.default.createDirectory(at: Self.outfitsDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Self.outfitsDirectory)
+    }
+
+    func setMusicRhythm(_ frame: MusicRhythmFrame, intensity: Double) {
+        guard isLoaded, let webView = panel?.webView else { return }
+        let clampedIntensity = min(max(intensity, 0.3), 1.6)
+        webView.evaluateJavaScript(
+            String(
+                format: "window.vesperPet?.setMusicRhythm(%.3f, %.1f, %d, %@, %.2f);",
+                frame.energy,
+                frame.estimatedBPM,
+                frame.beatSerial,
+                frame.isActive ? "true" : "false",
+                clampedIntensity
+            ),
+            completionHandler: nil
+        )
     }
 
     func repositionToBottomLeft() {
@@ -377,7 +430,11 @@ final class CompanionPetController: NSObject {
         let modelDirBox = ModelDirBox(initial: activeModelDirectoryURL)
         self.modelDirBox = modelDirBox
 
-        let handler = CompanionSchemeHandler(runtimeDirectory: Self.runtimeDirectory) {
+        let handler = CompanionSchemeHandler(
+            runtimeDirectory: Self.runtimeDirectory,
+            accessoriesDirectory: Self.accessoriesDirectory,
+            outfitsDirectory: Self.outfitsDirectory
+        ) {
             modelDirBox.current
         }
         self.schemeHandler = handler
@@ -574,6 +631,8 @@ extension CompanionPetController: WKScriptMessageHandler {
                 self.availableExpressions = expressions
                 self.applyVerticalOffset(self.settingsStore.settings.companionVerticalOffset)
                 self.applyHeadFollowStrength(self.settingsStore.settings.companionHeadFollowStrength)
+                self.applyAccessory(self.settingsStore.settings.companionAccessory)
+                self.applyOutfit(self.settingsStore.settings.companionOutfit, celebrate: false)
                 if let baseline = self.pendingAffectiveBaseline {
                     self.applyAffectiveBaseline(baseline)
                 }

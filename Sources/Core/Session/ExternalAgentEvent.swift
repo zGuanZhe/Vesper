@@ -174,38 +174,35 @@ public extension AffectiveStateEngine {
 
             if isFailure {
                 let failLines = [
-                    "好像卡住了，去看看吧。",
-                    "嗯？中途停下来了……",
-                    "没跑通呢，去瞧一眼？",
-                    "那边报错停住了。",
-                    "好像出问题了……要我陪你看看吗？",
-                    "停在这里没动了呢。"
+                    "呜姆……那边中途停下来了呢。",
+                    "好像碰上点阻碍，没能走完喔。",
+                    "停在半路了……要一起看看是哪里卡住了吗？",
+                    "似乎出了点小问题，先去看看那边吧。",
+                    "那边静得有些早呢，好像报错了。"
                 ]
                 message = pickLine(key: "ext.fail", candidates: failLines)
                 mood = .curious
             } else if isLongRun {
                 let longDoneLines = [
-                    "等好久呀，终于跑完了。",
-                    "那边刚停下来，可以去看了。",
-                    "久等啰，这一轮弄好了。",
-                    "嗯，总算完了呢。",
-                    "跑完啦，可算没白等。",
-                    "好长一段……弄好了喔。"
+                    "呜姆……刚才那段真久呀，好像已经好了。",
+                    "那边终于跑完了喔……辛苦你一直惦记着。",
+                    "安静等到了末尾呢，去看看结果吧。",
+                    "那边静下来了，应该已经弄妥了。",
+                    "嘿嘿～你忙那边的时候，我也有替你盯着喔。"
                 ]
                 message = pickLine(key: "ext.done.long", candidates: longDoneLines)
                 mood = .star
             } else {
                 let doneLines = [
-                    "那边弄完啦。",
-                    "好啰，去看看？",
-                    "停下来了，应该成了。",
-                    "嗯，这边跑完了。",
-                    "弄好啦，要不要扫一眼？",
-                    "好了，顺顺当当的。",
-                    "跑完啦，比想的快呢。"
+                    "那边停下来了呢。",
+                    "好像已经好了喔，去看看吧。",
+                    "呜姆……那边似乎弄妥了。",
+                    "那边静下来了……要回去接着看吗？",
+                    "嗯，刚才那件事已经跑完了呢。",
+                    "忙完那边的话，也可以偶尔回头看看我呀。"
                 ]
                 message = pickLine(key: "ext.done", candidates: doneLines)
-                mood = .happy
+                mood = .gentle
             }
 
             let whisper = CompanionWhisper(
@@ -213,7 +210,7 @@ public extension AffectiveStateEngine {
                 message: message,
                 mood: mood,
                 displayDuration: 6.8,
-                followUpHint: titleText.map { "刚才那边的「\($0)」停下来了，帮我一起看看？" },
+                followUpHint: titleText.map { "刚才那边的「\($0)」停下来了呢，要一起看看吗？" },
                 targetBundleID: targetBundle,
                 sourceLabel: sourceName,
                 topicLabel: titleText,

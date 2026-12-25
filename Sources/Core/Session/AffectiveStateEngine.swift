@@ -419,11 +419,11 @@ public final class AffectiveStateEngine: @unchecked Sendable {
 
         let source = backend == .antigravity ? "Antigravity" : "Vesper"
         let candidates = [
-            "写完啦。",
-            "好啰，点开就能看。",
-            "我想好了，来看看？",
-            "弄完了呢，哪里不对再告诉我。",
-            "嗯，整理好了。"
+            "嗯，我写好了喔。",
+            "呜姆……理顺了，看看这样顺不顺眼。",
+            "好了呢，觉得哪里还差一点再告诉我。",
+            "整理好了喔，留给你慢慢看。",
+            "欸嘿～这一段我想得挺认真的呢。"
         ]
         return CompanionWhisper(
             kind: .longTaskCompleted,
@@ -471,18 +471,18 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         lock.unlock()
 
         let candidates = [
-            "突然想起这事，后来怎么样了？",
-            "这个……后来弄好了吗？",
-            "之前聊到这儿，突然又想起来了。",
-            "还记得这一件吗？有空接着说呀。",
-            "不急的话，等你想起来再继续吧。"
+            "呜姆……刚才想起了这件事，后来怎么样了？",
+            "呐，以前记下来的这一件……后来顺手弄好了吗？",
+            "这个啊，突然又想起来了呢。",
+            "不着急的话，有空再接着和我说吧。",
+            "前阵子留在这里的这件事，还没忘呢。"
         ]
         return CompanionWhisper(
             kind: .memoryRevisit,
             message: pickLine(key: "memoryRevisit", candidates: candidates),
             mood: .curious,
             displayDuration: 6.8,
-            followUpHint: "之前记下的「\(topic)」，我们接着聊聊吧",
+            followUpHint: "之前记下的「\(topic)」，我们接着聊聊吧。",
             sourceLabel: "手账",
             topicLabel: topic
         )
@@ -494,19 +494,19 @@ public final class AffectiveStateEngine: @unchecked Sendable {
         let topicLabel: String?
         if let topic, Bool.random() {
             let withTopic = [
-                "之前记的这个，要不要接着聊？",
-                "突然又想起这一件了。"
+                "呐，之前记下来的这一件……要不要接着聊？",
+                "这个啊，突然又想起来了呢。"
             ]
             message = pickLine(key: "preview.topic", candidates: withTopic)
             topicLabel = topic
         } else {
             let general = [
-                "嗯，这样能看见了吗？",
-                "这样摆着，应该不挡你吧。",
-                "找我呀？我在呢。",
-                "不打扰你，我就冒个头。",
-                "看我干嘛呀，欸嘿～",
-                "需要的时候叫我就好。"
+                "呐，这样能清楚看见我吗？",
+                "嗯……位置刚刚好呢，不吵到你就够了。",
+                "在呢，有什么想让我一起看的吗？",
+                "欸嘿～突然叫我一下，我会有点开心喔。",
+                "不用刻意管我呀，需要的时候喊我就好。",
+                "嘿嘿～你一直在试这个的话，我也会当成你在找我喔。"
             ]
             message = pickLine(key: "preview.general", candidates: general)
             topicLabel = nil
@@ -550,22 +550,20 @@ public final class AffectiveStateEngine: @unchecked Sendable {
     private static func longAbsenceGreetings(userName: String) -> [String] {
         [
             "欢迎回来，\(userName)～",
-            "回来啦，\(userName)。",
-            "欢迎回来，\(userName)，今天想先弄点什么？",
-            "你回来啰，\(userName)。",
-            "呀，回来啦，\(userName)。",
-            "欢迎回来，\(userName)～我一直都在喔。"
+            "欢迎回来，\(userName)……这边一直很安静呢。",
+            "你回来啰，\(userName)。慢慢来就好。",
+            "啊，欢迎回来，\(userName)。今天也一起看看？",
+            "欢迎回来，\(userName)……总算又听见你这边的动静了。"
         ]
     }
 
     private static func shortAbsenceGreetings(userName: String) -> [String] {
         [
-            "回来啦。",
-            "缓过来点了吗，\(userName)？",
-            "歇好了？",
-            "欢迎回来，\(userName)。",
-            "慢慢来就好，不着急。",
-            "刚歇那会儿挺安静的呢。"
+            "回来啦，\(userName)～",
+            "欢迎回来，感觉轻松一点了吗？",
+            "慢慢来就好喔，不用急。",
+            "嗯……我还是在原地等你呢。",
+            "歇了一会儿，现在好些了吗？"
         ]
     }
 

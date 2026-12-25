@@ -14,6 +14,7 @@ final class CardWorkspaceManager {
     private var orderedWindowIDs: [UUID] = []
     private weak var lastActiveController: CardPanelController?
     private let selectionService = SelectionCaptureService()
+    private var hotkeyOpenGeneration: UInt64 = 0
 
     var onOpenSettings: (() -> Void)? {
         didSet {
@@ -73,9 +74,32 @@ final class CardWorkspaceManager {
     }
 
     func togglePrimaryFromHotkey() {
+        hotkeyOpenGeneration &+= 1
+        let gen = hotkeyOpenGeneration
         let companionAnchor = companionHeadAnchorProvider?()
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let isExternalFrontApp = (frontApp != nil && frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier)
 
-        primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
+        guard isExternalFrontApp else {
+            presentPrimaryFromHotkey(companionAnchor: companionAnchor, initialContext: nil)
+            return
+        }
+
+        // Capture the external app's selection BEFORE opening/focusing Vesper so AX and
+        // evidence-gated copy fallback still target the user's selected text.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let captured = await self.selectionService.captureCurrentSelection(from: frontApp)
+            guard self.hotkeyOpenGeneration == gen else { return }
+            self.presentPrimaryFromHotkey(companionAnchor: companionAnchor, initialContext: captured)
+        }
+    }
+
+    private func presentPrimaryFromHotkey(companionAnchor: NSRect?, initialContext: CapturedContext?) {
+        primaryController.startNewConversationFromHotkey(
+            preferredCompanionFrame: companionAnchor,
+            initialContext: initialContext
+        )
         if primaryController.isVisible {
             onCompanionNudge?("attentive")
             ensureInRibbon(primaryController.coordinator.windowID)

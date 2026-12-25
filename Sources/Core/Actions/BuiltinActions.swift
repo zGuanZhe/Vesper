@@ -1,15 +1,52 @@
 import Foundation
 
 public enum BuiltinActions {
+    public static let summarizeVideo = SummarizeVideoCardAction()
     public static let translate = TranslateCardAction()
     public static let explain = ExplainCardAction()
     public static let copy = CopyCardAction()
 
     public static let all: [any CardActionProtocol] = [
+        summarizeVideo,
         translate,
         explain,
         copy
     ]
+}
+
+public struct SummarizeVideoCardAction: CardActionProtocol {
+    public let id = "builtin.summarizeVideo"
+    public let title = "总结视频"
+    public let systemImage = "play.rectangle"
+    public let preferredModelOverride: String? = nil
+
+    public init() {}
+
+    public func isAvailable(for snapshot: CardContextSnapshot) -> Bool {
+        if snapshot.context?.origin == .videoTranscript {
+            return snapshot.hasPrimaryText
+        }
+        guard let text = snapshot.primaryText else { return false }
+        return VideoDigestHelper.detectMoonDigestTranscript(in: text) != nil
+    }
+
+    public func makeCommand(for snapshot: CardContextSnapshot, settings: AppSettings) -> CardActionCommand? {
+        guard let text = snapshot.primaryText else { return nil }
+        let detected = VideoDigestHelper.detectMoonDigestTranscript(in: text)
+        let prompt = PromptTemplates.videoSummaryPrompt(
+            title: detected?.title,
+            author: detected?.author,
+            url: detected?.url,
+            transcript: detected?.body ?? text
+        )
+        return .runPrompt(
+            displayLabel: "总结视频",
+            actionTag: "video_summary",
+            prompt: prompt,
+            attachedQuote: nil,
+            modelOverride: preferredModelOverride
+        )
+    }
 }
 
 public struct TranslateCardAction: CardActionProtocol {

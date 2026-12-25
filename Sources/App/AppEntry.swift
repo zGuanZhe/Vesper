@@ -26,10 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let whisperController = CompanionWhisperController()
     private let externalAgentBridge = ExternalAgentBridge()
     private let voiceCoordinator = CompanionVoiceCoordinator()
+    private let musicRhythmService = MusicRhythmService()
     private let hotkeys = HotkeyController()
     private var deferredWhisperWorkItem: DispatchWorkItem?
     private var statusItem: NSStatusItem?
     private var companionToggleMenuItem: NSMenuItem?
+    private var santaHatMenuItem: NSMenuItem?
+    private var outfitMenuItems: [CompanionOutfit: NSMenuItem] = [:]
     private var settingsWindow: NSWindow?
     #if DEBUG
     private var debugTuner: DebugGlassTunerController?
@@ -76,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         voiceCoordinator.onAudioLipSync = { [weak self] openY, formDelta in
             self?.companion.setAudioLipSync(openY: openY, formDelta: formDelta)
+        }
+        musicRhythmService.onRhythmFrame = { [weak self] frame, intensity in
+            self?.companion.setMusicRhythm(frame, intensity: intensity)
         }
         workspace.onCardVisibilityChanged = { [weak self] isOpen in
             guard let self else { return }
@@ -148,11 +154,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         companion.syncWithSettings()
         companion.applyAffectiveBaseline(affectiveEngine.live2DBaseline())
+        musicRhythmService.syncWithSettings()
         whisperController.updateAppearance(settingsStore.settings.appearance)
         syncCompanionMenuTitle()
+        syncSantaHatMenuTitle()
+        syncOutfitMenuCheckmarks()
         settingsStore.reconcileLaunchAtLogin()
         scheduleStartupGreetingIfNeeded()
         ScreenOCRService.shared.warmUpIfStale()
+        MoonDigestBridge.warmUpHubIfInstalled()
     }
 
     // MARK: - Phase B Restrained Proactive Companion
@@ -389,6 +399,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(companionItem)
         self.companionToggleMenuItem = companionItem
 
+        let hatItem = NSMenuItem(title: "摘下圣诞帽", action: #selector(handleToggleSantaHat), keyEquivalent: "")
+        hatItem.target = self
+        menu.addItem(hatItem)
+        self.santaHatMenuItem = hatItem
+
+        let outfitParentItem = NSMenuItem(title: "换装（衣橱）", action: nil, keyEquivalent: "")
+        let outfitSubmenu = NSMenu(title: "换装（衣橱）")
+        for outfit in CompanionOutfit.allCases {
+            let item = NSMenuItem(title: outfit.displayName, action: #selector(handleSelectOutfit(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = outfit.rawValue
+            outfitSubmenu.addItem(item)
+            outfitMenuItems[outfit] = item
+        }
+        outfitParentItem.submenu = outfitSubmenu
+        menu.addItem(outfitParentItem)
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
@@ -434,13 +461,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleToggleCompanion() {
         companion.toggleVisibility()
+        musicRhythmService.syncWithSettings()
         syncCompanionMenuTitle()
+    }
+
+    @objc private func handleToggleSantaHat() {
+        let next: CompanionAccessory = settingsStore.settings.companionAccessory == .santaHat ? .none : .santaHat
+        settingsStore.settings.companionAccessory = next
+        companion.applyAccessory(next)
+        syncSantaHatMenuTitle()
+    }
+
+    @objc private func handleSelectOutfit(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let outfit = CompanionOutfit(rawValue: raw) else { return }
+        settingsStore.settings.companionOutfit = outfit
+        companion.applyOutfit(outfit, celebrate: true)
+        syncOutfitMenuCheckmarks()
     }
 
     private func syncCompanionMenuTitle() {
         companionToggleMenuItem?.title = settingsStore.settings.companionEnabled
             ? "隐藏桌面伴侣（Hiyori）"
             : "显示桌面伴侣（Hiyori）"
+    }
+
+    private func syncSantaHatMenuTitle() {
+        santaHatMenuItem?.title = settingsStore.settings.companionAccessory == .santaHat
+            ? "摘下圣诞帽"
+            : "戴上圣诞帽"
+    }
+
+    private func syncOutfitMenuCheckmarks() {
+        let current = settingsStore.settings.companionOutfit
+        for (outfit, item) in outfitMenuItems {
+            item.state = (outfit == current) ? .on : .off
+        }
     }
 
     #if DEBUG
@@ -465,13 +521,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             companion: companion,
             affectiveEngine: affectiveEngine,
             voiceCoordinator: voiceCoordinator,
+            musicRhythmService: musicRhythmService,
             onAppearanceChange: { [weak self] mode in
                 self?.workspace.updateAppearance(mode)
                 self?.whisperController.updateAppearance(mode)
             },
             onCompanionVisibilityChange: { [weak self] in
                 self?.companion.syncWithSettings()
+                self?.musicRhythmService.syncWithSettings()
                 self?.syncCompanionMenuTitle()
+                self?.syncSantaHatMenuTitle()
+                self?.syncOutfitMenuCheckmarks()
             },
             onPreviewWhisper: { [weak self] in
                 self?.previewWhisperFromSettings()

@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import VesperCore
-import Textual
 
 struct ConversationFeedView: View {
     let messages: [ConversationMessage]
@@ -11,64 +10,106 @@ struct ConversationFeedView: View {
     let onRetry: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var userScrolledUp = false
+    @State private var hasMoreBelow = false
     @State private var measuredContentHeight: CGFloat = 56
     private var tuning = GlassTuningConfig.shared
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: measuredContentHeight > GlassTokens.maxConversationHeight) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(messages) { message in
-                        messageRow(message)
-                            .id(message.id)
-                            .transition(.asymmetric(
-                                insertion: .opacity.combined(with: .move(edge: .bottom)),
-                                removal: .opacity
-                            ))
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView(.vertical, showsIndicators: measuredContentHeight > GlassTokens.maxConversationHeight) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(messages) { message in
+                            messageRow(message)
+                                .id(message.id)
+                                .transition(.asymmetric(
+                                    insertion: .opacity.combined(with: .move(edge: .bottom)),
+                                    removal: .opacity
+                                ))
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("conversation-bottom")
                     }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("conversation-bottom")
-                }
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-                .onGeometryChange(for: CGFloat.self) { geo in
-                    geo.size.height
-                } action: { newHeight in
-                    if newHeight > 1 {
-                        measuredContentHeight = ceil(newHeight)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
+                    .onGeometryChange(for: CGFloat.self) { geo in
+                        geo.size.height
+                    } action: { newHeight in
+                        if newHeight > 1 {
+                            measuredContentHeight = ceil(newHeight)
+                        }
                     }
                 }
-            }
-            .frame(height: min(max(measuredContentHeight, 44), GlassTokens.maxConversationHeight))
-            .mask {
-                if measuredContentHeight > GlassTokens.maxConversationHeight {
-                    VStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 12)
+                .frame(height: min(max(measuredContentHeight, 44), GlassTokens.maxConversationHeight))
+                .mask {
+                    if measuredContentHeight > GlassTokens.maxConversationHeight {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 12)
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 10)
+                        }
+                    } else {
                         Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 10)
                     }
-                } else {
-                    Color.black
                 }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let distanceFromBottom = geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height
-                return distanceFromBottom > 48
-            } action: { _, isAwayFromBottom in
-                userScrolledUp = isAwayFromBottom
-            }
-            .onChange(of: messages.last?.displayText) { _, _ in
-                guard !userScrolledUp else { return }
-                proxy.scrollTo("conversation-bottom", anchor: .bottom)
-            }
-            .onChange(of: messages.count) { _, _ in
-                userScrolledUp = false
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo("conversation-bottom", anchor: .bottom)
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    let distanceFromBottom = geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height
+                    return distanceFromBottom > 24
+                } action: { _, below in
+                    hasMoreBelow = below
+                }
+                .onChange(of: messages.count) { oldCount, newCount in
+                    guard newCount > oldCount else { return }
+                    // Anchor the start of the latest turn at the top so streaming replies never yank
+                    // the reader to the bottom before they finish reading the first page.
+                    let anchorID: UUID?
+                    if let last = messages.last {
+                        if last.role == .assistant,
+                           messages.count >= 2,
+                           messages[messages.count - 2].role == .user {
+                            anchorID = messages[messages.count - 2].id
+                        } else {
+                            anchorID = last.id
+                        }
+                    } else {
+                        anchorID = nil
+                    }
+                    if let anchorID {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(anchorID, anchor: .top)
+                        }
+                    }
+                }
+
+                if hasMoreBelow && measuredContentHeight > GlassTokens.maxConversationHeight {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo("conversation-bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.9) : GlassTokens.branchViolet)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                (colorScheme == .dark
+                                    ? Color(red: 0.22, green: 0.16, blue: 0.36).opacity(0.86)
+                                    : Color(red: 0.94, green: 0.90, blue: 1.0).opacity(0.92)),
+                                in: Circle()
+                            )
+                            .overlay {
+                                Circle().strokeBorder(GlassTokens.softLilac.opacity(0.45), lineWidth: 0.6)
+                            }
+                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10), radius: 5, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 8)
+                    .help("滚动到底部")
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
             }
         }
@@ -205,12 +246,7 @@ private struct AssistantMessageView: View {
                 }
 
                 if !message.displayText.isEmpty {
-                    StructuredText(markdown: message.displayText, syntaxExtensions: [.math])
-                        .textual.structuredTextStyle(.default)
-                        .textual.textSelection(.enabled)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MarkdownMathView(markdown: message.displayText)
                 } else if message.isStreaming && !message.hasReasoning {
                     HStack(spacing: 8) {
                         BreathingDotsView()

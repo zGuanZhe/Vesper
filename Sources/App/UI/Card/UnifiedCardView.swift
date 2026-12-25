@@ -569,6 +569,7 @@ struct UnifiedCardView: View {
 
     private func tone(for actionID: String) -> ActionSemanticTone {
         switch actionID {
+        case BuiltinActions.summarizeVideo.id: return .explainViolet
         case BuiltinActions.translate.id: return .primaryBlue
         case BuiltinActions.explain.id: return .explainViolet
         case BuiltinActions.copy.id: return .copyMint
@@ -622,6 +623,40 @@ struct UnifiedCardView: View {
             }
             .padding(.bottom, 2)
             .help(screenActive ? "自动识屏已开启（点击关闭 · ⌘I）" : "开启自动识屏：发送消息默认附加当前屏幕截图（⌘I）")
+
+            Button {
+                withAnimation(GlassTokens.morphSpring) {
+                    coordinator.summarizeCurrentVideo()
+                }
+            } label: {
+                Group {
+                    if coordinator.isFetchingVideo {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(GlassTokens.softLilac)
+                    } else {
+                        Image(systemName: "play.rectangle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GlassTokens.softLilac.opacity(0.88))
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .disabled(coordinator.isStreaming || coordinator.isFetchingVideo || coordinator.isCapturingFullScreen)
+            .background(
+                GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.14 : 0.09),
+                in: Circle()
+            )
+            .overlay {
+                Circle().strokeBorder(
+                    GlassTokens.softLilac.opacity(0.28),
+                    lineWidth: 0.65
+                )
+            }
+            .padding(.bottom, 2)
+            .help("看视频并总结（支持 MoonDigest 复制 Markdown、写入 Obsidian 或 MCP 直连）")
 
             let isListening = coordinator.speechInput.isListening
             Button {

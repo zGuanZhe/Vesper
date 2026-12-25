@@ -45,6 +45,7 @@ targets:
         LSUIElement: true
         LSMinimumSystemVersion: "26.0"
         NSAppleEventsUsageDescription: "Vesper uses Apple Events when capturing selected text from apps such as Microsoft Office."
+        NSAudioCaptureUsageDescription: "Vesper listens to playback audio from EchoMusic (or system audio when enabled) solely to compute local rhythm for Hiyori's gentle head-bobbing. No audio is recorded or uploaded."
         NSMicrophoneUsageDescription: "Vesper uses the microphone for real-time voice input when you click the dictation button."
         NSSpeechRecognitionUsageDescription: "Vesper uses on-device macOS Speech Recognition to transcribe your voice input into the chat composer."
         NSHumanReadableCopyright: "Copyright © 2026 guan."
@@ -69,6 +70,7 @@ targets:
       - package: OpenSelection
       - package: KeyboardShortcuts
       - package: Textual
+      - package: SwiftUIMath
   VesperCoreTests:
     type: bundle.unit-test
     platform: macOS
@@ -94,6 +96,9 @@ packages:
   Textual:
     url: https://github.com/gonzalezreal/textual.git
     from: 0.5.0
+  SwiftUIMath:
+    url: https://github.com/gonzalezreal/swiftui-math
+    from: 0.1.0
 schemes:
   Vesper:
     build:

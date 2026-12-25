@@ -5,6 +5,7 @@ public enum ContextOrigin: String, Sendable, Codable, Equatable {
     case screenOCR
     case clipboard
     case screenImage
+    case videoTranscript
     case external
 }
 
@@ -71,6 +72,11 @@ public struct CapturedContext: Sendable, Identifiable, Codable, Equatable {
             return "剪贴板"
         case .screenImage:
             return "截图画面"
+        case .videoTranscript:
+            if let name = sourceApp?.displayName {
+                return "视频 · \(name)"
+            }
+            return "视频字幕"
         case .external:
             if let name = sourceApp?.displayName {
                 return name
@@ -85,6 +91,7 @@ public struct CapturedContext: Sendable, Identifiable, Codable, Equatable {
         case .screenOCR: return "text.viewfinder"
         case .clipboard: return "doc.on.clipboard"
         case .screenImage: return "photo"
+        case .videoTranscript: return "play.rectangle"
         case .external: return "tray.and.arrow.down"
         }
     }

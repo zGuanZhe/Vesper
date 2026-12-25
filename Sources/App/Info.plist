@@ -33,6 +33,8 @@
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Vesper uses Apple Events when capturing selected text from apps such as Microsoft Office.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Vesper listens to playback audio from EchoMusic (or system audio when enabled) solely to compute local rhythm for Hiyori's gentle head-bobbing. No audio is recorded or uploaded.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 guan.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -40,6 +40,7 @@ struct SettingsView: View {
     @Bindable var companion: CompanionPetController
     let affectiveEngine: AffectiveStateEngine
     @Bindable var voiceCoordinator: CompanionVoiceCoordinator
+    @Bindable var musicRhythmService: MusicRhythmService
     let onAppearanceChange: (AppearanceMode) -> Void
     let onCompanionVisibilityChange: () -> Void
     let onPreviewWhisper: () -> Void
@@ -143,7 +144,45 @@ struct SettingsView: View {
 
                 Toggle("启用 Hiyori 伴侣人设（翻译自动隔离，只出纯译文）", isOn: $settingsStore.settings.companionPersonaEnabled)
                 Toggle("发送消息默认自动附带当前屏幕截图（⌘I）", isOn: $settingsStore.settings.autoAttachScreenOnSend)
+
+                Picker("头饰装扮", selection: $settingsStore.settings.companionAccessory) {
+                    ForEach(CompanionAccessory.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: settingsStore.settings.companionAccessory) { _, newValue in
+                    companion.applyAccessory(newValue)
+                    onCompanionVisibilityChange()
+                }
             }
+
+            Section("衣橱换装（不同版型 · 实时原生 Live2D 物理贴图）") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 7) {
+                        outfitChip(.lavenderPajama, icon: "moon.stars")
+                        outfitChip(.cozyTurtleneck, icon: "snowflake")
+                        outfitChip(.sailorUniform, icon: "book.closed")
+                    }
+                    HStack(spacing: 7) {
+                        outfitChip(.laceBlouse, icon: "sparkles")
+                        outfitChip(.cozyHoodie, icon: "cloud")
+                        outfitChip(.winterCape, icon: "gift")
+                    }
+                }
+
+                HStack {
+                    Text("统一月光淡紫与奶白色系、六种不同服装版型；无需重载模型，顶部菜单栏也可一键换装。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Button("衣橱目录") {
+                        companion.openOutfitsFolder()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .disabled(!settingsStore.settings.companionEnabled)
 
             Section("姿态与跟随手感（实时生效）") {
                 sliderRow(
@@ -217,6 +256,57 @@ struct SettingsView: View {
                     if auditionMood != .gentle {
                         auditionMood = .gentle
                         companion.triggerMood(.gentle, durationMs: 0)
+                    }
+                }
+            }
+            .disabled(!settingsStore.settings.companionEnabled)
+
+            Section("听歌律动（原生 Core Audio 进程采集）") {
+                Toggle("开启听歌轻摇（随鼓点柔和点头与轻晃）", isOn: $settingsStore.settings.musicRhythmEnabled)
+                    .onChange(of: settingsStore.settings.musicRhythmEnabled) { _, _ in
+                        musicRhythmService.syncWithSettings()
+                    }
+
+                if settingsStore.settings.musicRhythmEnabled {
+                    Picker("监听音源", selection: $settingsStore.settings.musicRhythmSource) {
+                        ForEach(MusicRhythmSource.allCases) { source in
+                            Text(source.displayName).tag(source)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: settingsStore.settings.musicRhythmSource) { _, _ in
+                        musicRhythmService.syncWithSettings()
+                    }
+
+                    Text(settingsStore.settings.musicRhythmSource.summaryDescription)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    sliderRow(
+                        title: "律动幅度",
+                        valueText: "\(Int(round(settingsStore.settings.musicRhythmIntensity * 100)))%",
+                        value: $settingsStore.settings.musicRhythmIntensity,
+                        range: 0.4...1.5,
+                        step: 0.05
+                    ) { _ in }
+
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(musicRhythmService.status.isGrooving ? GlassTokens.primaryPurple : GlassTokens.softLilac.opacity(0.6))
+                            .frame(width: 7, height: 7)
+                        Text(musicRhythmService.status.summaryText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer()
+                        Button(musicRhythmService.isAuditioning ? "停止试演" : "试看听歌演绎") {
+                            musicRhythmService.toggleAuditionGroove()
+                        }
+                        .controlSize(.small)
+                        Button("音频权限") {
+                            musicRhythmService.openSystemAudioPrivacySettings()
+                        }
+                        .controlSize(.small)
                     }
                 }
             }
@@ -352,6 +442,9 @@ struct SettingsView: View {
                 }
 
                 TextField("Obsidian 对话归档目录", text: $settingsStore.settings.obsidianArchiveDirectory, prompt: Text("~/Obsidian/Note/AIcowork/Vesper归档"))
+                    .textFieldStyle(.roundedBorder)
+
+                TextField("MoonDigest 视频笔记目录", text: $settingsStore.settings.moonDigestObsidianDirectory, prompt: Text("~/Obsidian/Note/MoonDigest"))
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -549,6 +642,7 @@ struct SettingsView: View {
                 }
 
                 Toggle("浮卡打开时自动捕获其他应用划词", isOn: $settingsStore.settings.autoCaptureSelectionWhileOpen)
+                Toggle("极速模式保留历史聊天记录（非 Antigravity）", isOn: $settingsStore.settings.saveFastModeSessions)
                 Toggle("重新打开时保留上次对话", isOn: $settingsStore.settings.restoreLastSessionOnReopen)
                 Toggle("聊天框默认置顶（⌘P）", isOn: $settingsStore.settings.pinnedByDefault)
                 Toggle("登录 macOS 时自动启动", isOn: $settingsStore.settings.launchAtLogin)
@@ -741,6 +835,39 @@ struct SettingsView: View {
             }
             .frame(width: 44, height: 5)
         }
+    }
+
+    private func outfitChip(_ outfit: CompanionOutfit, icon: String) -> some View {
+        let isSelected = settingsStore.settings.companionOutfit == outfit
+        return Button {
+            settingsStore.settings.companionOutfit = outfit
+            companion.applyOutfit(outfit, celebrate: true)
+            onCompanionVisibilityChange()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.white : GlassTokens.primaryPurple)
+                Text(outfit.displayName)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+            }
+            .foregroundStyle(isSelected ? Color.white : .primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                isSelected
+                    ? GlassTokens.primaryPurple.opacity(0.88)
+                    : GlassTokens.primaryPurple.opacity(0.11),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isSelected ? GlassTokens.softLilac.opacity(0.75) : GlassTokens.softLilac.opacity(0.24),
+                    lineWidth: 0.6
+                )
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func moodPreviewChip(_ title: String, mood: CompanionMood) -> some View {

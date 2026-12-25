@@ -7,10 +7,19 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "vesper-companion"
 
     private let runtimeDirectory: URL
+    private let accessoriesDirectory: URL
+    private let outfitsDirectory: URL
     private let modelDirectoryProvider: @Sendable () -> URL
 
-    init(runtimeDirectory: URL, modelDirectoryProvider: @escaping @Sendable () -> URL) {
+    init(
+        runtimeDirectory: URL,
+        accessoriesDirectory: URL,
+        outfitsDirectory: URL,
+        modelDirectoryProvider: @escaping @Sendable () -> URL
+    ) {
         self.runtimeDirectory = runtimeDirectory
+        self.accessoriesDirectory = accessoriesDirectory
+        self.outfitsDirectory = outfitsDirectory
         self.modelDirectoryProvider = modelDirectoryProvider
         super.init()
     }
@@ -34,6 +43,10 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         switch host {
         case "runtime":
             baseDir = runtimeDirectory
+        case "accessories":
+            baseDir = accessoriesDirectory
+        case "outfits":
+            baseDir = outfitsDirectory
         case "model":
             baseDir = modelDirectoryProvider()
         default:
@@ -194,6 +207,63 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let baseMouthForm = 0.28;
         let baseEyeLiveliness = 1.0;
 
+        // Removable companion head accessory (e.g. Santa hat) anchored to live head-crown drawables.
+        let activeAccessory = "none";
+        let activeOutfit = "lavenderPajama";
+        let outfitApplyGen = 0;
+        let originalModelTextures = [];
+        let swappedOutfitTextures = [];
+        let hatSprite = null;
+        let hatTexture = null;
+        let crownDrawableIndices = [];
+        let baseHeadWidth = 0;
+        let baseHeadHeight = 0;
+        let hatSmoothX = null;
+        let hatSmoothY = null;
+        let hatSpringAngle = 0;
+        let hatSpringAngleVel = 0;
+        let hatSpringY = 0;
+        let hatSpringYVel = 0;
+        let lastAppliedAngleX = 0;
+        let lastAppliedAngleY = 0;
+        let lastAppliedAngleZ = 0;
+        let prevAppliedAngleZ = 0;
+
+        // 60fps phase-locked rich musical performance (full-body bounce, multi-bar choreography,
+        // eyes-closed chorus savoring, soft humming lip shapes, and floating luminous music notes).
+        let musicTargetEnergy = 0;
+        let musicEnergySmooth = 0;
+        let musicTargetBPM = 96;
+        let musicBpmSmooth = 96;
+        let musicActive = false;
+        let musicActiveMix = 0;
+        let musicStrength = 1.0;
+        let musicLastBeatSerial = 0;
+        let musicPhase = 0;
+        let musicPhaseCorrection = 0;
+        let mYaw = 0;
+        let mPitch = 0;
+        let mTilt = 0;
+        let mPosX = 0;
+        let mPosY = 0;
+        let mShoulderY = 0;
+        let mArm = 0;
+        let mBrow = 0;
+        let mEyeX = 0;
+        let mEyeY = 0;
+        let mSavorMix = 0;
+        let mHumMix = 0;
+        let musicGrooveLevel = 0;
+
+        // Luminous floating music notes (♪ ♫ ♩) spawned gently beside Hiyori while grooving.
+        const musicNotesLayer = new PIXI.Container();
+        app.stage.addChild(musicNotesLayer);
+        const activeMusicNotes = [];
+        let nextMusicNoteAt = 0;
+        let lastCrownStageX = 120;
+        let lastCrownStageY = 95;
+        let lastHeadOpeningPx = 95;
+
         // Smoothly interpolated mood posture + expression parameters reflecting Hiyori's full emotional range.
         // Pre-physics values drive updateFocus(); post-physics values override PhysicsSetting15 in beforeModelUpdate.
         let activeMood = "gentle";
@@ -216,14 +286,14 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         // Tuned against verified mesh-deforming parameters in hiyori.moc3 (including VBridger CheekPuff/MouthZ/mouthFunnel3).
         const moodPresets = {
           gentle:  { tilt:  0.0, pitch:   0.0, yaw:   0.0, smile:  0.36, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.00, browLY:  0.08, browRY:  0.08, browLA:  0.05, browRA:  0.05, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
-          happy:   { tilt: -7.5, pitch:   5.0, yaw:   0.0, smile:  1.00, mouthOpen: 0.36, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.15, eyeCeiling: 0.00, eyeOffX: 0.00, eyeOffY:  0.05, browLY:  0.72, browRY:  0.72, browLA:  0.45, browRA:  0.45, eyeSmile:  1.00, blush: 0.48, shadow: 0.00, star: 0.00, tears: 0.00 },
-          blush:   { tilt:  9.0, pitch:  -5.5, yaw:   6.0, smile:  0.50, mouthOpen: 0.04, mouthZ: -0.22, mouthPress:  0.35, mouthFunnel: 0.20, cheekPuff: 0.18, eyeCeiling: 0.94, eyeOffX: 0.38, eyeOffY: -0.30, browLY:  0.35, browRY:  0.35, browLA: -0.45, browRA: -0.45, eyeSmile:  0.30, blush: 1.00, shadow: 0.00, star: 0.00, tears: 0.00 },
-          pout:    { tilt: 10.5, pitch:  -2.0, yaw: -12.0, smile: -0.92, mouthOpen: 0.00, mouthZ: -0.42, mouthPress: -0.75, mouthFunnel: 0.55, cheekPuff: 1.00, eyeCeiling: 0.92, eyeOffX: 0.65, eyeOffY:  0.08, browLY: -0.55, browRY: -0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.35, blush: 0.68, shadow: 0.00, star: 0.00, tears: 0.00 },
-          star:    { tilt: -5.0, pitch:   7.0, yaw:   0.0, smile:  0.95, mouthOpen: 0.44, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.30, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.12, browLY:  0.90, browRY:  0.90, browLA:  0.60, browRA:  0.60, eyeSmile:  0.40, blush: 0.40, shadow: 0.00, star: 1.00, tears: 0.00 },
-          curious: { tilt: 16.5, pitch:   4.0, yaw:   5.0, smile: -0.16, mouthOpen: 0.08, mouthZ:  0.42, mouthPress:  0.22, mouthFunnel: 0.72, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.56, eyeOffY:  0.50, browLY:  0.28, browRY:  0.22, browLA:  0.16, browRA:  0.12, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
-          shadow:  { tilt:  0.0, pitch:  -8.0, yaw:   0.0, smile:  0.44, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 0.86, eyeOffX: 0.00, eyeOffY:  0.22, browLY: -0.45, browRY: -0.45, browLA: -0.30, browRA: -0.30, eyeSmile: -0.45, blush: 0.00, shadow: 1.00, star: 0.00, tears: 0.00 },
-          tears:   { tilt: -5.5, pitch:  -7.0, yaw:   0.0, smile: -0.55, mouthOpen: 0.14, mouthZ:  0.00, mouthPress: -0.35, mouthFunnel: 0.35, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY: -0.22, browLY:  0.55, browRY:  0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.20, blush: 0.32, shadow: 0.00, star: 0.00, tears: 1.00 },
-          sleepy:  { tilt:  8.0, pitch: -11.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.18, shadow: 0.00, star: 0.00, tears: 0.00 }
+          happy:   { tilt: -3.5, pitch:   3.8, yaw:   0.0, smile:  1.00, mouthOpen: 0.36, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.15, eyeCeiling: 0.00, eyeOffX: 0.00, eyeOffY:  0.05, browLY:  0.72, browRY:  0.72, browLA:  0.45, browRA:  0.45, eyeSmile:  1.00, blush: 0.48, shadow: 0.00, star: 0.00, tears: 0.00 },
+          blush:   { tilt:  4.2, pitch:  -4.0, yaw:   4.2, smile:  0.50, mouthOpen: 0.04, mouthZ: -0.22, mouthPress:  0.35, mouthFunnel: 0.20, cheekPuff: 0.18, eyeCeiling: 0.94, eyeOffX: 0.38, eyeOffY: -0.30, browLY:  0.35, browRY:  0.35, browLA: -0.45, browRA: -0.45, eyeSmile:  0.30, blush: 1.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          pout:    { tilt:  5.0, pitch:  -1.8, yaw:  -9.0, smile: -0.92, mouthOpen: 0.00, mouthZ: -0.42, mouthPress: -0.75, mouthFunnel: 0.55, cheekPuff: 1.00, eyeCeiling: 0.92, eyeOffX: 0.65, eyeOffY:  0.08, browLY: -0.55, browRY: -0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.35, blush: 0.68, shadow: 0.00, star: 0.00, tears: 0.00 },
+          star:    { tilt: -2.5, pitch:   5.0, yaw:   0.0, smile:  0.95, mouthOpen: 0.44, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.30, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.00, eyeOffY:  0.12, browLY:  0.90, browRY:  0.90, browLA:  0.60, browRA:  0.60, eyeSmile:  0.40, blush: 0.40, shadow: 0.00, star: 1.00, tears: 0.00 },
+          curious: { tilt:  6.5, pitch:   2.5, yaw:   3.0, smile: -0.16, mouthOpen: 0.08, mouthZ:  0.42, mouthPress:  0.22, mouthFunnel: 0.72, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.56, eyeOffY:  0.50, browLY:  0.28, browRY:  0.22, browLA:  0.16, browRA:  0.12, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
+          shadow:  { tilt:  0.0, pitch:  -4.0, yaw:   0.0, smile:  0.44, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY:  0.18, browLY: -0.24, browRY: -0.24, browLA: -0.20, browRA: -0.20, eyeSmile: -0.18, blush: 0.00, shadow: 0.38, star: 0.00, tears: 0.00 },
+          tears:   { tilt: -2.8, pitch:  -5.0, yaw:   0.0, smile: -0.55, mouthOpen: 0.14, mouthZ:  0.00, mouthPress: -0.35, mouthFunnel: 0.35, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY: -0.22, browLY:  0.55, browRY:  0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.20, blush: 0.32, shadow: 0.00, star: 0.00, tears: 1.00 },
+          sleepy:  { tilt:  4.0, pitch:  -8.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.18, shadow: 0.00, star: 0.00, tears: 0.00 }
         };
 
         function layoutModel() {
@@ -235,13 +305,260 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             : { w: currentModel.width || 1000, h: currentModel.height || 1500 };
 
           // Bust-up close-up framing tucked cleanly into the bottom-left corner of the screen.
+          // Preserve a subtle headroom margin when wearing a head accessory so the peak never clips.
+          const effectiveOffset = activeAccessory !== "none"
+            ? Math.max(verticalOffsetRatio, 0.17)
+            : verticalOffsetRatio;
           const targetHeight = h * 2.55;
           const scale = Math.min((w * 3.15) / bounds.w, targetHeight / bounds.h);
           currentModel.anchor.set(0.5, 0.0);
           currentModel.scale.set(scale);
           currentModel.x = w * 0.48;
-          currentModel.y = h * verticalOffsetRatio;
+          currentModel.y = h * effectiveOffset;
+          hatSmoothX = null;
+          hatSmoothY = null;
         }
+
+        function calibrateCrownDrawables() {
+          crownDrawableIndices = [];
+          baseHeadWidth = 0;
+          baseHeadHeight = 0;
+          if (!currentModel || !currentModel.internalModel || !currentModel.internalModel.coreModel) return;
+
+          const internal = currentModel.internalModel;
+          const core = internal.coreModel;
+          const count = core.getDrawableCount ? core.getDrawableCount() : 0;
+          if (!count) return;
+
+          let charMinY = Infinity;
+          let charMaxY = -Infinity;
+          const visibleBoxes = [];
+
+          for (let i = 0; i < count; i++) {
+            const op = core.getDrawableOpacity ? core.getDrawableOpacity(i) : 0;
+            const vc = core.getDrawableVertexCount ? core.getDrawableVertexCount(i) : 0;
+            if (op < 0.45 || vc < 4) continue;
+            const b = internal.getDrawableBounds(i);
+            if (!b || !isFinite(b.x) || !isFinite(b.y) || b.width < 12 || b.height < 12) continue;
+            if (b.y < charMinY) charMinY = b.y;
+            if (b.y + b.height > charMaxY) charMaxY = b.y + b.height;
+            visibleBoxes.push({ i, b });
+          }
+
+          if (!visibleBoxes.length || !isFinite(charMinY)) return;
+          const charHeight = Math.max(100, charMaxY - charMinY);
+          const crownCutY = charMinY + charHeight * 0.09;
+          const templeCutY = charMinY + charHeight * 0.16;
+
+          // Collect top-crown drawables (hair crown / bangs) for live frame-by-frame tracking.
+          for (const item of visibleBoxes) {
+            if (item.b.y <= crownCutY && item.b.width <= charHeight * 0.55) {
+              crownDrawableIndices.push(item.i);
+            }
+          }
+          if (!crownDrawableIndices.length) {
+            visibleBoxes.sort((a, b) => a.b.y - b.b.y);
+            crownDrawableIndices = visibleBoxes.slice(0, 6).map(x => x.i);
+          }
+
+          // Measure temple-level head width across the upper head slice so hat scale matches any model.
+          let headMinX = Infinity;
+          let headMaxX = -Infinity;
+          for (const item of visibleBoxes) {
+            if (item.b.y > templeCutY || item.b.width > charHeight * 0.42) continue;
+            const verts = internal.getDrawableVertices(item.i);
+            for (let k = 0; k < verts.length; k += 2) {
+              const vx = verts[k];
+              const vy = verts[k + 1];
+              if (vy >= charMinY + charHeight * 0.015 && vy <= charMinY + charHeight * 0.125) {
+                if (vx < headMinX) headMinX = vx;
+                if (vx > headMaxX) headMaxX = vx;
+              }
+            }
+          }
+
+          if (isFinite(headMinX) && headMaxX > headMinX + 40) {
+            baseHeadWidth = headMaxX - headMinX;
+          } else {
+            baseHeadWidth = charHeight * 0.24;
+          }
+          baseHeadHeight = charHeight * 0.18;
+        }
+
+        function ensureHatSprite() {
+          if (hatSprite) return hatSprite;
+          hatTexture = PIXI.Texture.from("vesper-companion://accessories/santa_hat.png");
+          hatSprite = new PIXI.Sprite(hatTexture);
+          // True geometric center of the white fur cuff opening (x = 0.385, excluding right pom-pom)
+          // so left & right cuff edges wrap symmetrically onto both temples with zero air gap.
+          hatSprite.anchor.set(0.385, 0.74);
+          hatSprite.visible = false;
+          app.stage.addChild(hatSprite);
+          return hatSprite;
+        }
+
+        function spawnMusicNote() {
+          const glyphs = ["♪", "♫", "♩"];
+          const glyph = glyphs[Math.floor(Math.random() * glyphs.length)];
+          const palette = [0xEADFFF, 0xD4BEFF, 0xF7ECFF];
+          const color = palette[Math.floor(Math.random() * palette.length)];
+          const txt = new PIXI.Text(glyph, {
+            fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Rounded', sans-serif",
+            fontSize: 13 + Math.floor(Math.random() * 4),
+            fontWeight: "600",
+            fill: color,
+            dropShadow: true,
+            dropShadowColor: 0x8F6DFF,
+            dropShadowBlur: 6,
+            dropShadowAlpha: 0.72,
+            dropShadowDistance: 0
+          });
+          txt.anchor.set(0.5);
+          const side = Math.random() < 0.62 ? 1 : -1;
+          const startX = lastCrownStageX + side * (lastHeadOpeningPx * (0.56 + Math.random() * 0.24));
+          const startY = lastCrownStageY + 12 + Math.random() * 34;
+          txt.x = startX;
+          txt.y = startY;
+          txt.alpha = 0;
+          musicNotesLayer.addChild(txt);
+          activeMusicNotes.push({
+            sprite: txt,
+            startX,
+            startY,
+            age: 0,
+            life: 2.1 + Math.random() * 0.7,
+            driftX: side * (7 + Math.random() * 8),
+            swayAmp: 4.5 + Math.random() * 3.5,
+            swayPhase: Math.random() * Math.PI * 2,
+            rise: 36 + Math.random() * 16,
+            tiltDir: side
+          });
+        }
+
+        function updateMusicNotes(dt) {
+          const now = performance.now();
+          if (musicActiveMix > 0.35 && musicGrooveLevel > 0.18 && now >= nextMusicNoteAt && activeMusicNotes.length < 4) {
+            spawnMusicNote();
+            const intervalMs = clamp(1550 - musicEnergySmooth * 450, 950, 1650);
+            nextMusicNoteAt = now + intervalMs + Math.random() * 380;
+          }
+
+          for (let i = activeMusicNotes.length - 1; i >= 0; i--) {
+            const n = activeMusicNotes[i];
+            n.age += dt;
+            const p = n.age / n.life;
+            if (p >= 1.0) {
+              musicNotesLayer.removeChild(n.sprite);
+              n.sprite.destroy();
+              activeMusicNotes.splice(i, 1);
+              continue;
+            }
+            const easeOut = 1 - Math.pow(1 - p, 2);
+            n.sprite.x = n.startX + n.driftX * easeOut + Math.sin(n.age * 3.4 + n.swayPhase) * n.swayAmp;
+            n.sprite.y = n.startY - n.rise * p;
+            n.sprite.rotation = Math.sin(n.age * 3.0 + n.swayPhase) * 0.16 + n.tiltDir * 0.08;
+            const fadeIn = Math.min(1.0, p / 0.18);
+            const fadeOut = Math.min(1.0, (1.0 - p) / 0.34);
+            const vis = Math.min(fadeIn, fadeOut) * Math.max(0.25, musicActiveMix);
+            n.sprite.alpha = clamp(vis * 0.88, 0, 0.9);
+            const s = 0.78 + Math.sin(p * Math.PI) * 0.24;
+            n.sprite.scale.set(s);
+          }
+        }
+
+        function updateAccessoryOverlay(dt) {
+          updateMusicNotes(dt);
+
+          if (!currentModel || !currentModel.internalModel) {
+            if (hatSprite) hatSprite.visible = false;
+            return;
+          }
+          if (!crownDrawableIndices.length) {
+            calibrateCrownDrawables();
+          }
+
+          const internal = currentModel.internalModel;
+          if (crownDrawableIndices.length) {
+            let minY = Infinity;
+            for (let c = 0; c < crownDrawableIndices.length; c++) {
+              const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
+              for (let k = 0; k < verts.length; k += 2) {
+                const vy = verts[k + 1];
+                if (vy < minY) minY = vy;
+              }
+            }
+            if (isFinite(minY)) {
+              const crownBand = Math.max(24, baseHeadHeight * 0.24);
+              let bandMinX = Infinity;
+              let bandMaxX = -Infinity;
+              for (let c = 0; c < crownDrawableIndices.length; c++) {
+                const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
+                for (let k = 0; k < verts.length; k += 2) {
+                  const vx = verts[k];
+                  const vy = verts[k + 1];
+                  if (vy <= minY + crownBand) {
+                    if (vx < bandMinX) bandMinX = vx;
+                    if (vx > bandMaxX) bandMaxX = vx;
+                  }
+                }
+              }
+              const localCrownX = isFinite(bandMinX) ? (bandMinX + bandMaxX) * 0.5 : (internal.originalWidth * 0.5);
+              const globalCrown = currentModel.toGlobal(new PIXI.Point(localCrownX, minY));
+              lastCrownStageX = globalCrown.x;
+              lastCrownStageY = globalCrown.y;
+            }
+          }
+
+          if (activeAccessory !== "santaHat") {
+            if (hatSprite) hatSprite.visible = false;
+            return;
+          }
+          const sprite = ensureHatSprite();
+          if (!hatTexture || !hatTexture.valid || hatTexture.width < 10 || !crownDrawableIndices.length) {
+            sprite.visible = false;
+            return;
+          }
+
+          // Heavily damped micro-give so the hat remains firmly worn on her skull.
+          const dAngleZ = (lastAppliedAngleZ - prevAppliedAngleZ) / Math.max(dt, 0.008);
+          prevAppliedAngleZ = lastAppliedAngleZ;
+          hatSpringAngleVel += (-dAngleZ * 0.018 - hatSpringAngle * 62.0 - hatSpringAngleVel * 12.5) * dt;
+          hatSpringAngle = clamp(hatSpringAngle + hatSpringAngleVel * dt, -1.8, 1.8);
+
+          const musicBounce = musicGrooveLevel > 0.01 ? Math.sin(musicPhase - 0.50) * 0.9 * musicGrooveLevel : 0;
+          hatSpringY += (musicBounce - hatSpringY) * (1 - Math.exp(-dt * 14.0));
+
+          // Calibrated to hug Hiyori's forehead/temples tightly with zero side air-gap (inner cuff spans ~0.72 of PNG width).
+          const targetOpeningPx = baseHeadWidth * currentModel.scale.x * 0.585;
+          lastHeadOpeningPx = targetOpeningPx;
+          const baseScale = clamp((targetOpeningPx / 0.72) / hatTexture.width, 0.08, 1.5);
+          const yawCompress = 1.0 - Math.abs(lastAppliedAngleX) * 0.0020;
+          const pitchStretch = 1.0 - lastAppliedAngleY * 0.0030;
+
+          // Seated deeply down onto her upper forehead/crown so both temples tuck flush inside the white fur cuff.
+          const targetX = lastCrownStageX + lastAppliedAngleX * 0.24 * currentModel.scale.x;
+          const targetY = lastCrownStageY + targetOpeningPx * 0.68 - lastAppliedAngleY * 0.14 * currentModel.scale.x + hatSpringY;
+
+          if (hatSmoothX === null || hatSmoothY === null) {
+            hatSmoothX = targetX;
+            hatSmoothY = targetY;
+          } else {
+            const follow = 1 - Math.exp(-dt * 36.0);
+            hatSmoothX += (targetX - hatSmoothX) * follow;
+            hatSmoothY += (targetY - hatSmoothY) * follow;
+          }
+
+          sprite.x = hatSmoothX;
+          sprite.y = hatSmoothY;
+          sprite.scale.set(baseScale * yawCompress, baseScale * pitchStretch);
+          sprite.rotation = ((2.2 + lastAppliedAngleZ * 0.97 + hatSpringAngle) * Math.PI) / 180;
+          sprite.visible = true;
+        }
+
+        app.ticker.add((delta) => {
+          const dt = Math.min(Math.max((delta / 60), 0.004), 0.05);
+          updateAccessoryOverlay(dt);
+        }, null, PIXI.UPDATE_PRIORITY.LOW);
 
         window.addEventListener("resize", layoutModel);
 
@@ -256,6 +573,21 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
                 core.setParameterValueByIndex(idx, prev + (value - prev) * weight);
               }
             }
+          } catch (_) {}
+        }
+
+        // Safely drives any model parameter using a normalized signed offset in [-1, 1] relative
+        // to the model's exact [min, default, max] bounds so body/shoulder/arm rigs never over-deform.
+        function setParamNorm(core, id, signedNorm) {
+          try {
+            const idx = core.getParameterIndex(id);
+            if (idx < 0) return;
+            const lo = core.getParameterMinimumValue(idx);
+            const hi = core.getParameterMaximumValue(idx);
+            const def = core.getParameterDefaultValue(idx);
+            const n = clamp(signedNorm, -1.0, 1.0);
+            const val = n >= 0 ? def + (hi - def) * n : def + (def - lo) * n;
+            core.setParameterValueByIndex(idx, clamp(val, lo, hi));
           } catch (_) {}
         }
 
@@ -295,9 +627,10 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             window.vesperPet.setMood(pick, dur);
           }
 
-          // Smooth mood posture & facial contour interpolation.
+          // Smooth mood posture & facial contour interpolation (head pose transitions gentler to avoid swing).
           const preset = moodPresets[activeMood] || moodPresets.gentle;
           const moodLerp = 1 - Math.exp(-dt * 6.5);
+          const headMoodLerp = 1 - Math.exp(-dt * 4.0);
           for (const k of Object.keys(moodCur)) {
             let targetVal = preset[k];
             if (k === "eyeCeiling" && activeMood === "gentle") {
@@ -305,7 +638,8 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
                 ? Math.min(preset.eyeCeiling, 0.68)
                 : clamp(preset.eyeCeiling * baseEyeLiveliness, 0.90, 1.00);
             }
-            moodCur[k] += (targetVal - moodCur[k]) * moodLerp;
+            const rate = (k === "tilt" || k === "pitch" || k === "yaw") ? headMoodLerp : moodLerp;
+            moodCur[k] += (targetVal - moodCur[k]) * rate;
           }
 
           // Tiered restrained idle life (Tier 1: 0-60s bright calm; Tier 2: 60s-5m soft gaze drift; Tier 3: 5m+ gentle resting).
@@ -330,13 +664,13 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           let idleHeadY = 0;
           let idleHeadZ = 0;
           if (isTier2Idle) {
-            idleHeadX = Math.sin(idlePhase * 0.36) * 3.0;
-            idleHeadY = Math.sin(idlePhase * 0.26 + 0.6) * 1.6 - (isTier3Idle ? 3.4 : 0.0);
-            idleHeadZ = Math.sin(idlePhase * 0.29 + 1.1) * 1.9;
+            idleHeadX = Math.sin(idlePhase * 0.36) * 2.4;
+            idleHeadY = Math.sin(idlePhase * 0.26 + 0.6) * 1.3 - (isTier3Idle ? 2.8 : 0.0);
+            idleHeadZ = Math.sin(idlePhase * 0.29 + 1.1) * 0.75;
             if (isTier3Idle) {
               const dozeCycle = (idlePhase % 14.0);
               if (dozeCycle < 2.2) {
-                idleHeadY -= Math.sin((dozeCycle / 2.2) * Math.PI) * 3.6;
+                idleHeadY -= Math.sin((dozeCycle / 2.2) * Math.PI) * 3.0;
               }
             }
           }
@@ -349,13 +683,13 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             nudgeProgress = Math.min(1.0, nudgeProgress + dt / dur);
             const env = Math.sin(nudgeProgress * Math.PI);
             if (nudgeType === "attentive") {
-              nudgePitch = -3.8 * env;
+              nudgePitch = -3.2 * env;
             } else if (nudgeType === "finish") {
-              nudgePitch = -2.8 * env;
-              nudgeTilt = 2.0 * env;
+              nudgePitch = -2.4 * env;
+              nudgeTilt = 0.9 * env;
             } else if (nudgeType === "wake") {
-              nudgePitch = 4.2 * env;
-              nudgeTilt = -2.2 * env;
+              nudgePitch = 3.6 * env;
+              nudgeTilt = -1.0 * env;
             }
             if (nudgeProgress >= 1.0) {
               nudgeType = null;
@@ -372,43 +706,138 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           headCurX += (gazeTargetX - headCurX) * headLerp;
           headCurY += (gazeTargetY - headCurY) * headLerp;
 
-          setParamSafe(core, "ParamEyeBallX", clamp(eyeCurX * 0.92, -1.0, 1.0), 1.0);
-          setParamSafe(core, "ParamEyeBallY", clamp(eyeCurY * 0.80, -1.0, 1.0), 1.0);
+          // Silky 60fps 4-bar full-body musical listening performance (drives real hiyori.moc3
+          // PositionX/PositionY/ShoulderYy/ArmOpen/eyebrows/eyes-closed savoring/gentle humming).
+          const liveAudioActive = now < audioLipSyncUntil;
+          const allowMusicGroove = musicActive
+            && !isStreaming
+            && !liveAudioActive
+            && activeMood !== "sleepy"
+            && activeMood !== "tears"
+            && activeMood !== "shadow";
+          const mixTarget = allowMusicGroove ? 1.0 : 0.0;
+          musicActiveMix += (mixTarget - musicActiveMix) * (1 - Math.exp(-dt * (allowMusicGroove ? 2.4 : 3.4)));
+          musicEnergySmooth += ((allowMusicGroove ? musicTargetEnergy : 0.0) - musicEnergySmooth) * (1 - Math.exp(-dt * 3.2));
+          musicBpmSmooth += (musicTargetBPM - musicBpmSmooth) * (1 - Math.exp(-dt * 2.4));
 
-          const angleX = clamp(headCurX * (26.0 * headFollowStrength) + moodCur.yaw + idleHeadX, -30.0, 30.0);
-          const angleY = clamp(headCurY * (20.0 * headFollowStrength) + moodCur.pitch + idleHeadY + nudgePitch, -30.0, 30.0);
+          if (musicActiveMix > 0.005) {
+            const omega = (Math.PI * 2) * (musicBpmSmooth / 60.0);
+            const corrStep = musicPhaseCorrection * (1 - Math.exp(-dt * 4.5));
+            musicPhaseCorrection -= corrStep;
+            musicPhase += dt * omega + corrStep;
+            if (musicPhase > Math.PI * 256) {
+              musicPhase -= Math.PI * 256;
+            }
+          }
+
+          const groove = musicActiveMix * musicStrength * (0.50 + 0.50 * musicEnergySmooth);
+          musicGrooveLevel = groove;
+
+          // 16-beat (4-bar) musical phrasing:
+          // Beats 0..8: playful rhythmic groove + glancing eyes + eyebrow bounce
+          // Beats 8..12: warm eyes-closed chorus savoring (head lifted gently, happy crescent eyes, soft blush)
+          // Beats 12..16: bright-eyed soft humming along (cute subtle melodic mouth shapes)
+          const cycleBeat = ((musicPhase / (Math.PI * 2)) % 16 + 16) % 16;
+          let targetSavor = 0;
+          if (cycleBeat >= 8.0 && cycleBeat <= 12.0 && musicEnergySmooth >= 0.25 && activeMood === "gentle") {
+            targetSavor = Math.sin(((cycleBeat - 8.0) / 4.0) * Math.PI) * musicActiveMix;
+          }
+          let targetHum = 0;
+          if (cycleBeat >= 12.0 && cycleBeat <= 15.8 && activeMood === "gentle") {
+            targetHum = Math.sin(((cycleBeat - 12.0) / 3.8) * Math.PI) * musicActiveMix;
+          }
+          mSavorMix += (targetSavor - mSavorMix) * (1 - Math.exp(-dt * 4.0));
+          mHumMix += (targetHum - mHumMix) * (1 - Math.exp(-dt * 5.0));
+
+          // 1. Full-body vertical rhythm bounce (PositionY) + horizontal torso groove (PositionX)
+          // feeding PhysicsSetting2/6/7/8/11/36/37/39 -> shoulders, sleeves, arms, and long hair all move together!
+          const beatDip = Math.pow((1.0 - Math.cos(musicPhase - 0.15)) * 0.5, 1.35);
+          const halfSway = Math.sin(musicPhase * 0.5);
+          const quarterSway = Math.sin(musicPhase * 0.25);
+
+          const targetPosY = (0.14 - beatDip * 0.42) * groove;
+          const targetPosX = (halfSway * 0.26 + quarterSway * 0.10) * groove;
+          const targetShoulderY = (0.10 - beatDip * 0.28 + halfSway * 0.12) * groove;
+          const targetArm = (0.14 + Math.abs(halfSway) * 0.16) * groove;
+
+          // 2. Layered figure-8 head choreography + slower dreamy lean during chorus savoring
+          const savorTiltBoost = 1.0 + 0.25 * mSavorMix;
+          const targetMusicTilt = (halfSway * 5.4 * savorTiltBoost + Math.sin(musicPhase * 0.25) * 1.4) * groove;
+          const nodDip = Math.pow((1.0 - Math.cos(musicPhase - 0.30)) * 0.5, 1.35);
+          const targetMusicPitch = (0.9 - nodDip * 4.2 + mSavorMix * 3.6) * groove;
+          const targetMusicYaw = (Math.sin(musicPhase * 0.5 + 0.40) * 5.8 + quarterSway * 2.4) * groove;
+
+          // 3. Playful eyebrow bounce on upbeat accents + soft dreamy gaze drift
+          const upbeatAccent = Math.pow(Math.max(0, -Math.cos(musicPhase)), 2.0);
+          const targetBrow = (0.12 + upbeatAccent * 0.22 + mSavorMix * 0.18) * groove;
+          const targetMusicEyeX = Math.sin(musicPhase * 0.5 + 0.65) * 0.34 * groove * (1.0 - mSavorMix * 0.6);
+          const targetMusicEyeY = (Math.cos(musicPhase * 0.5) * 0.16 + 0.12 * mSavorMix) * groove;
+
+          const musicOutLerp = 1 - Math.exp(-dt * 10.5);
+          mTilt += (targetMusicTilt - mTilt) * musicOutLerp;
+          mPitch += (targetMusicPitch - mPitch) * musicOutLerp;
+          mYaw += (targetMusicYaw - mYaw) * musicOutLerp;
+          mPosX += (targetPosX - mPosX) * musicOutLerp;
+          mPosY += (targetPosY - mPosY) * musicOutLerp;
+          mShoulderY += (targetShoulderY - mShoulderY) * musicOutLerp;
+          mArm += (targetArm - mArm) * musicOutLerp;
+          mBrow += (targetBrow - mBrow) * musicOutLerp;
+          mEyeX += (targetMusicEyeX - mEyeX) * musicOutLerp;
+          mEyeY += (targetMusicEyeY - mEyeY) * musicOutLerp;
+
+          const effFollow = headFollowStrength * (1.0 - 0.55 * musicActiveMix);
+
+          setParamSafe(core, "ParamEyeBallX", clamp(eyeCurX * 0.92 * (1.0 - 0.45 * musicActiveMix) + mEyeX, -1.0, 1.0), 1.0);
+          setParamSafe(core, "ParamEyeBallY", clamp(eyeCurY * 0.80 * (1.0 - 0.45 * musicActiveMix) + mEyeY, -1.0, 1.0), 1.0);
+
+          const angleX = clamp(headCurX * (26.0 * effFollow) + moodCur.yaw + idleHeadX + mYaw, -30.0, 30.0);
+          const angleY = clamp(headCurY * (20.0 * effFollow) + moodCur.pitch + idleHeadY + nudgePitch + mPitch, -30.0, 30.0);
           const angleZ = clamp(
-            headCurX * (-8.0 * headFollowStrength)
-              + headCurX * headCurY * (-4.0 * headFollowStrength)
-              + moodCur.tilt + idleHeadZ + nudgeTilt,
-            -30.0,
-            30.0
+            headCurX * (-3.6 * effFollow)
+              + headCurX * headCurY * (-1.4 * effFollow)
+              + moodCur.tilt + idleHeadZ + nudgeTilt + mTilt,
+            -12.5,
+            12.5
           );
+          lastAppliedAngleX = angleX;
+          lastAppliedAngleY = angleY;
+          lastAppliedAngleZ = angleZ;
           setParamSafe(core, "ParamAngleX", angleX, 1.0);
           setParamSafe(core, "ParamAngleY", angleY, 1.0);
           setParamSafe(core, "ParamAngleZ", angleZ, 1.0);
-          setParamSafe(core, "ParamBodyAngleX", clamp(headCurX * (7.5 * headFollowStrength) + moodCur.yaw * 0.25 + idleHeadX * 0.25, -10.0, 10.0), 1.0);
 
-          // Gentle natural breathing (slower when peacefully drowsy).
+          // Drive Hiyori's real full-body & shoulder physics inputs (PositionX/Y, ShoulderYy, ArmOpen)
+          setParamNorm(core, "PositionX", clamp(headCurX * (0.14 * effFollow) + mPosX, -0.55, 0.55));
+          setParamNorm(core, "PositionY", clamp(mPosY, -0.55, 0.40));
+          setParamNorm(core, "ShoulderYy", clamp(mShoulderY, -0.45, 0.45));
+          setParamNorm(core, "ArmOpen", clamp(mArm, 0.0, 0.40));
+          setParamNorm(core, "ArmOpen2", clamp(mArm * 0.85, 0.0, 0.35));
+
+          // Gentle natural breathing (softly enriched with rhythmic chest sway while listening).
           breathPhase += dt * (isTier3Idle || activeMood === "sleepy" ? 1.15 : 1.55);
-          const breath = (Math.sin(breathPhase) + 1) * 0.5;
-          setParamSafe(core, "ParamBreath", breath, 1.0);
+          const baseBreath = (Math.sin(breathPhase) + 1) * 0.5;
+          const musicBreath = (Math.sin(musicPhase * 0.5 - 0.4) + 1) * 0.5;
+          setParamSafe(core, "ParamBreath", clamp(baseBreath * (1.0 - 0.45 * musicActiveMix) + musicBreath * (0.55 * musicActiveMix), 0.0, 1.0), 1.0);
 
-          // Smile baseline & VBridger facial contours (CheekPuff, MouthZ, MouthPressLipOpen, mouthFunnel3).
+          // Smile baseline, soft humming lip shapes (Bar 4), & VBridger facial contours.
           const smileBreath = Math.sin(breathPhase * 0.5) * 0.025;
-          const liveAudioActive = now < audioLipSyncUntil;
           const vowelFormMod = liveAudioActive ? audioMouthFormDelta : 0;
-          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + vowelFormMod + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+          const musicSmile = (0.16 + 0.14 * mSavorMix + 0.12 * mHumMix) * groove;
+          const humFunnel = mHumMix > 0.04 ? (0.16 + 0.24 * ((Math.sin(musicPhase * 1.5) + 1) * 0.5)) * mHumMix : 0;
+          const humPucker = mHumMix > 0.04 ? (0.10 + 0.18 * ((Math.cos(musicPhase) + 1) * 0.5)) * mHumMix : 0;
+          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + vowelFormMod + musicSmile + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
           setParamSafe(core, "CheekPuff", clamp(moodCur.cheekPuff, 0.0, 1.0), 1.0);
           setParamSafe(core, "MouthZ", clamp(moodCur.mouthZ, -1.0, 1.0), 1.0);
           setParamSafe(core, "MouthPressLipOpen", clamp(moodCur.mouthPress, -1.0, 1.0), 1.0);
-          setParamSafe(core, "mouthFunnel3", clamp(moodCur.mouthFunnel, 0.0, 1.0), 1.0);
+          setParamSafe(core, "mouthFunnel3", clamp(moodCur.mouthFunnel + humFunnel, 0.0, 1.0), 1.0);
+          setParamNorm(core, "mouthPucker", clamp(humPucker, 0.0, 0.5));
 
-          // Eyebrow vertical height (feeds into blink/expression physics).
-          setParamSafe(core, "ParamBrowLY", clamp(moodCur.browLY, -1.0, 1.0), 1.0);
-          setParamSafe(core, "ParamBrowRY", clamp(moodCur.browRY, -1.0, 1.0), 1.0);
+          // Eyebrow vertical height (with gentle musical accent lift).
+          setParamSafe(core, "ParamBrowLY", clamp(moodCur.browLY + mBrow, -1.0, 1.0), 1.0);
+          setParamSafe(core, "ParamBrowRY", clamp(moodCur.browRY + mBrow, -1.0, 1.0), 1.0);
 
-          // Automatic natural blink scaled by mood eye ceiling (e.g. happy curved smile or sleepy half-lid).
+          // Automatic natural blink + smooth eyes-closed savoring during musical chorus phrases (Bar 3).
+          const effectiveEyeCeiling = clamp(moodCur.eyeCeiling * (1.0 - 0.90 * mSavorMix), 0.06, 1.0);
           if (blinkProgress < 0 && now >= nextBlinkAt) {
             blinkProgress = 0;
           }
@@ -424,15 +853,15 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
               nextBlinkAt = now + (isTier3Idle || activeMood === "sleepy" ? 4200 : 2600) + Math.random() * 3400;
               eyeOpen = 1.0;
             }
-            const smoothEye = eyeOpen * eyeOpen * (3 - 2 * eyeOpen) * moodCur.eyeCeiling;
+            const smoothEye = eyeOpen * eyeOpen * (3 - 2 * eyeOpen) * effectiveEyeCeiling;
             setParamSafe(core, "ParamEyeLOpen", smoothEye, 1.0);
             setParamSafe(core, "ParamEyeROpen", smoothEye, 1.0);
           } else {
-            setParamSafe(core, "ParamEyeLOpen", moodCur.eyeCeiling, 1.0);
-            setParamSafe(core, "ParamEyeROpen", moodCur.eyeCeiling, 1.0);
+            setParamSafe(core, "ParamEyeLOpen", effectiveEyeCeiling, 1.0);
+            setParamSafe(core, "ParamEyeROpen", effectiveEyeCeiling, 1.0);
           }
 
-          // Real-time audio RMS lip-sync takes priority when TTS is speaking; otherwise fall back to streaming rhythm.
+          // Real-time audio RMS lip-sync > streaming text rhythm > soft musical humming > mood resting mouth.
           if (liveAudioActive) {
             setParamSafe(core, "ParamMouthOpenY", clamp(audioMouthOpenY, 0.0, 0.96), 1.0);
           } else if (isStreaming) {
@@ -444,6 +873,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           } else if (speechEnergy > 0.01) {
             speechEnergy *= Math.exp(-dt * 14.0);
             setParamSafe(core, "ParamMouthOpenY", Math.min(0.4, speechEnergy * 0.35), 1.0);
+          } else if (mHumMix > 0.03) {
+            const humSyllable = 0.06 + 0.18 * Math.pow((Math.sin(musicPhase * 1.0 + 0.5) + 1) * 0.5, 1.4);
+            setParamSafe(core, "ParamMouthOpenY", clamp(moodCur.mouthOpen + humSyllable * mHumMix, 0.0, 0.32), 1.0);
           } else {
             setParamSafe(core, "ParamMouthOpenY", moodCur.mouthOpen, 1.0);
           }
@@ -454,11 +886,16 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         function onBeforeModelUpdate() {
           if (!currentModel || !currentModel.internalModel || !currentModel.internalModel.coreModel) return;
           const core = currentModel.internalModel.coreModel;
-          setParamSafe(core, "EYESmile", clamp(moodCur.eyeSmile, -1.0, 1.0), 1.0);
-          setParamSafe(core, "EYESmile2", clamp(moodCur.eyeSmile, -1.0, 1.0), 1.0);
-          setParamSafe(core, "ParamBrowLAngle", clamp(moodCur.browLA, -1.0, 1.0), 1.0);
-          setParamSafe(core, "ParamBrowRAngle", clamp(moodCur.browRA, -1.0, 1.0), 1.0);
-          setParamSafe(core, "Param10", clamp(moodCur.blush, 0.0, 1.0), 1.0);
+          const musicEyeSmile = activeMood === "gentle" ? (0.18 * musicGrooveLevel + 0.72 * mSavorMix) : 0.0;
+          const musicBlush = activeMood === "gentle" ? (0.10 * musicGrooveLevel + 0.26 * mSavorMix) : 0.0;
+          const musicBrowAngle = activeMood === "gentle" ? (0.14 * musicGrooveLevel + 0.24 * mSavorMix) : 0.0;
+          setParamSafe(core, "EYESmile", clamp(moodCur.eyeSmile + musicEyeSmile, -1.0, 1.0), 1.0);
+          setParamSafe(core, "EYESmile2", clamp(moodCur.eyeSmile + musicEyeSmile, -1.0, 1.0), 1.0);
+          setParamNorm(core, "EyeSquintL", clamp(0.35 * mSavorMix, 0.0, 0.55));
+          setParamNorm(core, "EyeSquintR", clamp(0.35 * mSavorMix, 0.0, 0.55));
+          setParamSafe(core, "ParamBrowLAngle", clamp(moodCur.browLA + musicBrowAngle, -1.0, 1.0), 1.0);
+          setParamSafe(core, "ParamBrowRAngle", clamp(moodCur.browRA + musicBrowAngle, -1.0, 1.0), 1.0);
+          setParamSafe(core, "Param10", clamp(moodCur.blush + musicBlush, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param11", clamp(moodCur.shadow, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param13", clamp(moodCur.star, 0.0, 1.0), 1.0);
           setParamSafe(core, "Param8", clamp(moodCur.tears, 0.0, 1.0), 1.0);
@@ -477,9 +914,139 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           return true;
         }
 
+        function loadImageAsync(url) {
+          return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            img.onload = () => resolve(img);
+            img.onerror = (e) => reject(e);
+            img.src = url;
+          });
+        }
+
+        function disposeSwappedOutfitTextures() {
+          for (const tex of swappedOutfitTextures) {
+            if (tex) {
+              try { tex.destroy(true); } catch (_) {}
+            }
+          }
+          swappedOutfitTextures = [];
+        }
+
+        // Instant zero-flicker Live2D texture atlas hot-swap using lightweight outfit UV patches
+        // so all 57 Cubism physics stages (sleeves, shirt folds, breathing) deform natively.
+        async function applyOutfitInternal(outfitId, celebrate = false) {
+          const targetId = String(outfitId || "lavenderPajama");
+          activeOutfit = targetId;
+          outfitApplyGen += 1;
+          const gen = outfitApplyGen;
+
+          if (!currentModel || !originalModelTextures.length) return;
+
+          if (targetId === "lavenderPajama") {
+            for (let i = 0; i < originalModelTextures.length; i++) {
+              currentModel.textures[i] = originalModelTextures[i];
+            }
+            disposeSwappedOutfitTextures();
+            if (celebrate) {
+              window.vesperPet.nudge("wake");
+              if (!isMoodLocked) window.vesperPet.setMood("happy", 2400);
+            }
+            return;
+          }
+
+          try {
+            const metaUrl = `vesper-companion://outfits/${encodeURIComponent(targetId)}/meta.json`;
+            const res = await fetch(metaUrl);
+            if (!res.ok) return;
+            const meta = await res.json();
+            if (gen !== outfitApplyGen || !currentModel) return;
+
+            const patches = Array.isArray(meta?.patches) ? meta.patches : [];
+            const loadedPatches = await Promise.all(
+              patches.map(async (p) => {
+                const imgUrl = `vesper-companion://outfits/${encodeURIComponent(targetId)}/${encodeURIComponent(p.file)}`;
+                const img = await loadImageAsync(imgUrl);
+                return { ...p, img };
+              })
+            );
+            if (gen !== outfitApplyGen || !currentModel) return;
+
+            const byIndex = new Map();
+            for (const p of loadedPatches) {
+              const idx = Number(p.textureIndex) || 0;
+              if (!byIndex.has(idx)) byIndex.set(idx, []);
+              byIndex.get(idx).push(p);
+            }
+
+            const prevSwapped = swappedOutfitTextures.slice();
+            const nextSwapped = [];
+
+            for (let idx = 0; idx < originalModelTextures.length; idx++) {
+              const origTex = originalModelTextures[idx];
+              const list = byIndex.get(idx);
+              if (!list || !list.length) {
+                currentModel.textures[idx] = origTex;
+                nextSwapped[idx] = null;
+                continue;
+              }
+              const origSource = origTex?.baseTexture?.resource?.source;
+              if (!origSource) {
+                currentModel.textures[idx] = origTex;
+                nextSwapped[idx] = null;
+                continue;
+              }
+              const cw = origSource.naturalWidth || origSource.width || 4096;
+              const ch = origSource.naturalHeight || origSource.height || 4096;
+              // Always use a fresh canvas + uncached BaseTexture so PixiJS TextureCache NEVER aliases
+              // the new texture to `prevSwapped` (destroying an aliased BaseTexture corrupts WebGL texture bindings).
+              const canvas = document.createElement("canvas");
+              canvas.width = cw;
+              canvas.height = ch;
+              const ctx = canvas.getContext("2d");
+              ctx.clearRect(0, 0, cw, ch);
+              ctx.drawImage(origSource, 0, 0, cw, ch);
+              for (const p of list) {
+                ctx.save();
+                ctx.globalCompositeOperation = "destination-out";
+                ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+                ctx.globalCompositeOperation = "source-over";
+                ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+                ctx.restore();
+              }
+              const baseTex = new PIXI.BaseTexture(canvas);
+              const newTex = new PIXI.Texture(baseTex);
+              currentModel.textures[idx] = newTex;
+              nextSwapped[idx] = newTex;
+            }
+
+            swappedOutfitTextures = nextSwapped;
+            // Dispose previous swapped WebGL textures on the next animation frame after the new textures bind.
+            if (prevSwapped.length) {
+              requestAnimationFrame(() => {
+                for (const oldTex of prevSwapped) {
+                  if (oldTex && !swappedOutfitTextures.includes(oldTex)) {
+                    try { oldTex.destroy(true); } catch (_) {}
+                  }
+                }
+              });
+            }
+
+            if (celebrate) {
+              window.vesperPet.nudge("wake");
+              if (!isMoodLocked) {
+                const mood = targetId === "winterCape" || targetId === "laceBlouse" ? "star" : "happy";
+                window.vesperPet.setMood(mood, 2500);
+              }
+            }
+          } catch (_) {}
+        }
+
         async function loadModel(modelUrl) {
           try {
             await waitCoreReady();
+            disposeSwappedOutfitTextures();
+            originalModelTextures = [];
             if (currentModel) {
               app.stage.removeChild(currentModel);
               currentModel.destroy({ children: true });
@@ -497,12 +1064,19 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
               autoUpdate: true
             });
             currentModel = model;
+            originalModelTextures = Array.isArray(model.textures) ? model.textures.slice() : [];
             lastFrameTime = performance.now();
             model.internalModel.breath = null;
             model.internalModel.updateFocus = onUpdateFocus;
             model.internalModel.on("beforeModelUpdate", onBeforeModelUpdate);
             app.stage.addChild(model);
+            if (hatSprite) {
+              app.stage.addChild(hatSprite);
+            }
+            app.stage.addChild(musicNotesLayer);
+            crownDrawableIndices = [];
             layoutModel();
+            requestAnimationFrame(() => calibrateCrownDrawables());
             post("ready", { expressions: availableExpressions });
           } catch (err) {
             post("error", { message: String(err && err.message ? err.message : err) });
@@ -580,6 +1154,42 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           },
           setHeadFollowStrength(strength) {
             headFollowStrength = Math.max(0.0, Math.min(1.5, Number(strength) || 0));
+          },
+          setAccessory(name) {
+            const next = (name === "santaHat") ? "santaHat" : "none";
+            if (activeAccessory !== next) {
+              activeAccessory = next;
+              layoutModel();
+              if (next === "santaHat") {
+                ensureHatSprite();
+              } else if (hatSprite) {
+                hatSprite.visible = false;
+              }
+            }
+          },
+          setOutfit(outfitId, celebrate = false) {
+            applyOutfitInternal(outfitId, !!celebrate);
+          },
+          setMusicRhythm(energy, bpm, beatSerial, active, strength = 1.0) {
+            musicTargetEnergy = clamp(Number(energy) || 0, 0.0, 1.0);
+            const nextBPM = Number(bpm);
+            if (isFinite(nextBPM) && nextBPM >= 60 && nextBPM <= 160) {
+              musicTargetBPM = nextBPM;
+            }
+            const serial = Math.floor(Number(beatSerial) || 0);
+            if (serial !== musicLastBeatSerial && serial > 0) {
+              musicLastBeatSerial = serial;
+              if (musicActiveMix > 0.15) {
+                const twoPi = Math.PI * 2;
+                let phaseErr = -((((musicPhase % twoPi) + twoPi + Math.PI) % twoPi) - Math.PI);
+                musicPhaseCorrection = clamp(phaseErr * 0.26, -0.45, 0.45);
+              }
+            }
+            musicActive = !!active;
+            musicStrength = clamp(Number(strength) || 1.0, 0.3, 1.6);
+            if (musicActive) {
+              idleSeconds = 0;
+            }
           }
         };
 

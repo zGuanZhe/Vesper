@@ -31,6 +31,8 @@ final class CardSessionCoordinator {
     var isContextExpanded: Bool = true
     var pendingImage: ImageAttachment?
     var isCapturingFullScreen: Bool = false
+    var isFetchingVideo: Bool = false
+    var activeVideoURL: String?
     var isExtractingAttachmentOCR: Bool = false
     var messages: [ConversationMessage] = []
     var subSelection: SubSelection?
@@ -388,7 +390,19 @@ final class CardSessionCoordinator {
             return
         }
 
-        context = incoming
+        if let detected = VideoDigestHelper.detectMoonDigestTranscript(in: trimmed) {
+            activeVideoURL = detected.url
+            context = CapturedContext(
+                origin: .videoTranscript,
+                text: detected.body,
+                sourceApp: SourceAppInfo(localizedName: detected.title ?? incoming.sourceApp?.displayName ?? "视频字幕")
+            )
+        } else {
+            if let parsedURL = VideoDigestHelper.extractVideoURL(from: trimmed) {
+                activeVideoURL = parsedURL.url
+            }
+            context = incoming
+        }
         isContextExpanded = true
         subSelection = nil
         phase = .contextAttached
@@ -403,6 +417,7 @@ final class CardSessionCoordinator {
         composerText = ""
         errorMessage = nil
         context = nil
+        activeVideoURL = nil
         isContextExpanded = true
         isRecognizingOCR = true
         phase = .contextAttached
@@ -458,11 +473,75 @@ final class CardSessionCoordinator {
 
     func clearContext() {
         context = nil
+        activeVideoURL = nil
         if subSelection?.origin == .context {
             subSelection = nil
         }
         if messages.isEmpty {
             phase = .ready
+        }
+    }
+
+    /// Reads the current video via MoonDigest (clipboard Markdown/subtitles, direct Chrome WS hub,
+    /// or latest Obsidian MoonDigest note) and starts a structured Hiyori video summary immediately.
+    func summarizeCurrentVideo() {
+        guard !isStreaming && !isFetchingVideo && !isCapturingFullScreen else { return }
+        isFetchingVideo = true
+        errorMessage = nil
+
+        let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitURL = VideoDigestHelper.extractVideoURL(from: typed)?.url
+            ?? VideoDigestHelper.extractVideoURL(from: context?.trimmedText ?? "")?.url
+        let customQuestion: String? = (!typed.isEmpty && VideoDigestHelper.classifyVideoURL(typed) == nil)
+            ? typed
+            : nil
+        let obsidianDir = settingsStore.settings.moonDigestObsidianDirectory
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isFetchingVideo = false }
+            do {
+                let payload = try await MoonDigestBridge.resolveVideoForSummary(
+                    explicitURL: explicitURL,
+                    moonDigestObsidianDir: obsidianDir
+                )
+                self.activeVideoURL = payload.url
+                let badgeName = payload.title?.isEmpty == false ? payload.title! : payload.sourceLabel
+                self.context = CapturedContext(
+                    origin: .videoTranscript,
+                    text: payload.transcriptText,
+                    sourceApp: SourceAppInfo(localizedName: badgeName)
+                )
+                self.isContextExpanded = false
+                self.composerText = ""
+
+                let prompt = PromptTemplates.videoSummaryPrompt(
+                    title: payload.title,
+                    author: payload.author,
+                    url: payload.url,
+                    transcript: payload.transcriptText,
+                    customQuestion: customQuestion
+                )
+                let displayLabel: String
+                if let customQuestion {
+                    displayLabel = customQuestion
+                } else if let title = payload.title, !title.isEmpty {
+                    displayLabel = "总结视频：\(title)"
+                } else {
+                    displayLabel = "总结当前视频（\(payload.sourceLabel)）"
+                }
+
+                self.sendTurn(
+                    displayText: displayLabel,
+                    promptText: prompt,
+                    actionTag: "video_summary",
+                    attachedQuote: nil,
+                    attachedImage: nil,
+                    modelOverride: nil
+                )
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -575,11 +654,61 @@ final class CardSessionCoordinator {
         let question = typed.isEmpty ? "请看看当前屏幕画面，帮我简要说明或回答。" : typed
         let quote = subSelection?.text
         let includeContext = (messages.isEmpty && (branchMetadata?.inheritedMessages.isEmpty ?? true)) ? context?.trimmedText : nil
-        let prompt = PromptTemplates.questionPrompt(
-            question: question,
-            context: includeContext,
-            attachedQuote: quote
-        )
+
+        // If user pasted a bare Bilibili/YouTube link or asked about a video link directly, route through MoonDigest!
+        if manualImage == nil && !shouldAutoCapture && messages.isEmpty,
+           VideoDigestHelper.extractVideoURL(from: typed) != nil,
+           typed.count <= 260 {
+            summarizeCurrentVideo()
+            return
+        }
+
+        // If user asks about a visual moment (e.g. "看看 05:20 的画面") while discussing a video, try grabbing that frame via MoonDigest.
+        if manualImage == nil && !shouldAutoCapture,
+           let videoURL = activeVideoURL ?? VideoDigestHelper.extractVideoURL(from: context?.trimmedText ?? "")?.url,
+           let frameSec = VideoDigestHelper.extractFrameTimestampSeconds(from: question) {
+            let prompt = PromptTemplates.questionPrompt(
+                question: question,
+                context: includeContext,
+                attachedQuote: quote
+            )
+            composerText = ""
+            subSelection = nil
+            isFetchingVideo = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let frame = await MoonDigestBridge.fetchFrameViaWebSocket(url: videoURL, at: frameSec)
+                self.isFetchingVideo = false
+                self.sendTurn(
+                    displayText: question,
+                    promptText: prompt,
+                    actionTag: nil,
+                    attachedQuote: quote,
+                    attachedImage: frame,
+                    modelOverride: nil
+                )
+            }
+            return
+        }
+
+        let prompt: String
+        if let includeContext,
+           let detected = VideoDigestHelper.detectMoonDigestTranscript(in: includeContext) {
+            activeVideoURL = detected.url ?? activeVideoURL
+            prompt = PromptTemplates.videoSummaryPrompt(
+                title: detected.title,
+                author: detected.author,
+                url: detected.url,
+                transcript: detected.body,
+                customQuestion: question
+            )
+        } else {
+            prompt = PromptTemplates.questionPrompt(
+                question: question,
+                context: includeContext,
+                attachedQuote: quote
+            )
+        }
 
         composerText = ""
         subSelection = nil
@@ -1078,6 +1207,7 @@ final class CardSessionCoordinator {
         branchMetadata = nil
         isInheritedHistoryExpanded = false
         context = nil
+        activeVideoURL = nil
         isContextExpanded = true
         pendingImage = nil
         isExtractingAttachmentOCR = false
@@ -1110,6 +1240,9 @@ final class CardSessionCoordinator {
 
     private func persistCurrentSession() {
         guard hasActiveContent else { return }
+        guard settingsStore.settings.shouldPersistSession(for: sessionBackend, isPinned: isSessionPinned) else {
+            return
+        }
         let snapshot = makeSessionSnapshot()
         Task { [sessionStore] in
             await sessionStore.save(snapshot)

@@ -54,6 +54,63 @@ public enum CompanionProactivity: String, CaseIterable, Sendable, Codable, Ident
     }
 }
 
+public enum CompanionAccessory: String, CaseIterable, Sendable, Codable, Identifiable {
+    case none
+    case santaHat
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "无配饰"
+        case .santaHat: return "圣诞帽"
+        }
+    }
+}
+
+public enum CompanionOutfit: String, CaseIterable, Sendable, Codable, Identifiable {
+    case lavenderPajama
+    case cozyTurtleneck
+    case sailorUniform
+    case laceBlouse
+    case cozyHoodie
+    case winterCape
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .lavenderPajama: return "真丝睡衣"
+        case .cozyTurtleneck: return "高领毛衣"
+        case .sailorUniform: return "学院水手服"
+        case .laceBlouse: return "书房蕾丝装"
+        case .cozyHoodie: return "连帽卫衣"
+        case .winterCape: return "毛领冬日装"
+        }
+    }
+}
+
+public enum MusicRhythmSource: String, CaseIterable, Sendable, Codable, Identifiable {
+    case echoMusic
+    case systemAudio
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .echoMusic: return "EchoMusic（默认）"
+        case .systemAudio: return "全系统音频"
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .echoMusic: return "仅监听 EchoMusic 的播放音频，看网课、开会或播报语音时不会误摇头"
+        case .systemAudio: return "监听全系统音频输出（自动排除 Vesper 自身语音），支持网页和任意播放器"
+        }
+    }
+}
+
 public enum TTSBackendKind: String, CaseIterable, Sendable, Codable, Identifiable {
     case off
     case edgeTTS
@@ -91,6 +148,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var appearance: AppearanceMode
     public var autoCaptureSelectionWhileOpen: Bool
     public var restoreLastSessionOnReopen: Bool
+    public var saveFastModeSessions: Bool
     public var launchAtLogin: Bool
     public var streamTimeoutSeconds: Double
     public var companionEnabled: Bool
@@ -117,12 +175,19 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var ttsSpeechBaseURL: String
     public var ttsSpeechModel: String
     public var ttsSpeechRate: Double
+    public var companionAccessory: CompanionAccessory
+    public var companionOutfit: CompanionOutfit
+    public var musicRhythmEnabled: Bool
+    public var musicRhythmSource: MusicRhythmSource
+    public var musicRhythmIntensity: Double
+    public var moonDigestObsidianDirectory: String
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
     public static let defaultModelID = "deepseek-v4.1-flash"
     public static let defaultAntigravityBinary = "/opt/homebrew/bin/agy"
     public static let defaultAntigravityModel = "Gemini Neon (Medium)"
     public static let defaultObsidianArchiveDirectory = "~/Obsidian/Note/AIcowork/Vesper归档"
+    public static let defaultMoonDigestObsidianDirectory = "~/Obsidian/Note/MoonDigest"
     public static let defaultTTSVoice = "zh-CN-XiaoyiNeural"
     public static let defaultTTSSpeechModel = "tts-1"
 
@@ -136,6 +201,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         appearance: AppearanceMode = .system,
         autoCaptureSelectionWhileOpen: Bool = true,
         restoreLastSessionOnReopen: Bool = true,
+        saveFastModeSessions: Bool = false,
         launchAtLogin: Bool = false,
         streamTimeoutSeconds: Double = 60,
         companionEnabled: Bool = true,
@@ -161,7 +227,13 @@ public struct AppSettings: Sendable, Codable, Equatable {
         ttsVoice: String = AppSettings.defaultTTSVoice,
         ttsSpeechBaseURL: String = "",
         ttsSpeechModel: String = AppSettings.defaultTTSSpeechModel,
-        ttsSpeechRate: Double = 1.0
+        ttsSpeechRate: Double = 1.0,
+        companionAccessory: CompanionAccessory = .santaHat,
+        companionOutfit: CompanionOutfit = .lavenderPajama,
+        musicRhythmEnabled: Bool = true,
+        musicRhythmSource: MusicRhythmSource = .echoMusic,
+        musicRhythmIntensity: Double = 1.0,
+        moonDigestObsidianDirectory: String = AppSettings.defaultMoonDigestObsidianDirectory
     ) {
         self.baseURL = baseURL
         self.defaultModel = defaultModel
@@ -172,6 +244,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.appearance = appearance
         self.autoCaptureSelectionWhileOpen = autoCaptureSelectionWhileOpen
         self.restoreLastSessionOnReopen = restoreLastSessionOnReopen
+        self.saveFastModeSessions = saveFastModeSessions
         self.launchAtLogin = launchAtLogin
         self.streamTimeoutSeconds = streamTimeoutSeconds
         self.companionEnabled = companionEnabled
@@ -198,6 +271,12 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.ttsSpeechBaseURL = ttsSpeechBaseURL
         self.ttsSpeechModel = ttsSpeechModel
         self.ttsSpeechRate = ttsSpeechRate
+        self.companionAccessory = companionAccessory
+        self.companionOutfit = companionOutfit
+        self.musicRhythmEnabled = musicRhythmEnabled
+        self.musicRhythmSource = musicRhythmSource
+        self.musicRhythmIntensity = musicRhythmIntensity
+        self.moonDigestObsidianDirectory = moonDigestObsidianDirectory
     }
 
     public init(from decoder: Decoder) throws {
@@ -211,6 +290,7 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.appearance = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearance) ?? .system
         self.autoCaptureSelectionWhileOpen = try c.decodeIfPresent(Bool.self, forKey: .autoCaptureSelectionWhileOpen) ?? true
         self.restoreLastSessionOnReopen = try c.decodeIfPresent(Bool.self, forKey: .restoreLastSessionOnReopen) ?? true
+        self.saveFastModeSessions = try c.decodeIfPresent(Bool.self, forKey: .saveFastModeSessions) ?? false
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.streamTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .streamTimeoutSeconds) ?? 60
         self.companionEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionEnabled) ?? true
@@ -237,6 +317,12 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.ttsSpeechBaseURL = try c.decodeIfPresent(String.self, forKey: .ttsSpeechBaseURL) ?? ""
         self.ttsSpeechModel = try c.decodeIfPresent(String.self, forKey: .ttsSpeechModel) ?? Self.defaultTTSSpeechModel
         self.ttsSpeechRate = try c.decodeIfPresent(Double.self, forKey: .ttsSpeechRate) ?? 1.0
+        self.companionAccessory = try c.decodeIfPresent(CompanionAccessory.self, forKey: .companionAccessory) ?? .santaHat
+        self.companionOutfit = try c.decodeIfPresent(CompanionOutfit.self, forKey: .companionOutfit) ?? .lavenderPajama
+        self.musicRhythmEnabled = try c.decodeIfPresent(Bool.self, forKey: .musicRhythmEnabled) ?? true
+        self.musicRhythmSource = try c.decodeIfPresent(MusicRhythmSource.self, forKey: .musicRhythmSource) ?? .echoMusic
+        self.musicRhythmIntensity = try c.decodeIfPresent(Double.self, forKey: .musicRhythmIntensity) ?? 1.0
+        self.moonDigestObsidianDirectory = try c.decodeIfPresent(String.self, forKey: .moonDigestObsidianDirectory) ?? Self.defaultMoonDigestObsidianDirectory
     }
 
     public func effectiveModel(forVision: Bool) -> String {
@@ -246,5 +332,17 @@ public struct AppSettings: Sendable, Codable, Equatable {
         }
         let fallback = defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
         return fallback.isEmpty ? Self.defaultModelID : fallback
+    }
+
+    /// Fast Mode (`openAICompatible`) is ephemeral by default so quick lookups and translations
+    /// do not accumulate in `sessions.json` unless the user opts in or pins a conversation.
+    public func shouldPersistSession(for backend: ChatBackendKind, isPinned: Bool = false) -> Bool {
+        if isPinned { return true }
+        switch backend {
+        case .antigravity:
+            return true
+        case .openAICompatible:
+            return saveFastModeSessions
+        }
     }
 }

@@ -24,11 +24,11 @@ public struct AntigravityCUEnvironmentStatus: Sendable, Equatable {
             return "未检测到 Antigravity CLI（/opt/homebrew/bin/agy）"
         }
         if !codexPlusInstalled {
-            return "未检测到 Codex++.app（codex-plus-cu 操控引擎）"
+            return "未检测到 Codex++.app（桌面操控依赖）"
         }
         return leanAgentProfileInstalled
-            ? "操控模式就绪 · 轻量 vesper-cu + codex-plus-cu 已配置"
-            : "操控引擎就绪 · 首次使用时自动写入 vesper-cu 轻量配置"
+            ? "桌面操控已就绪"
+            : "桌面操控引擎就绪 · 首次使用时自动初始化配置"
     }
 }
 

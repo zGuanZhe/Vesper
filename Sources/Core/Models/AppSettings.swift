@@ -131,9 +131,9 @@ public enum TTSBackendKind: String, CaseIterable, Sendable, Codable, Identifiabl
     public var summaryDescription: String {
         switch self {
         case .off: return "关闭语音播报，仅保留流畅文本口型动画"
-        case .edgeTTS: return "零本地内存 · 免费微软神经语音（推荐 zh-CN-XiaoyiNeural / XiaoxiaoNeural）"
-        case .openAISpeech: return "兼容 /v1/audio/speech，可直连本地 Qwen3-TTS (mlx-audio) 克隆音色或云端 TTS"
-        case .systemVoice: return "纯离线 macOS 原生语音兜底（Tingting / Meijia / Kyoko）"
+        case .edgeTTS: return "免费云端神经语音，轻巧流畅（推荐晓伊 / 晓晓）"
+        case .openAISpeech: return "兼容 OpenAI /v1/audio/speech，可对接本地或云端音色"
+        case .systemVoice: return "macOS 本地离线语音（Tingting / Meijia / Kyoko）"
         }
     }
 }

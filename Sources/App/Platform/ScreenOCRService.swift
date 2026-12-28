@@ -7,12 +7,6 @@ import UniformTypeIdentifiers
 import Vision
 import VesperCore
 
-struct OCRCaptureResult: Sendable {
-    let text: String
-    let imageData: Data?
-    let releasePoint: CGPoint
-}
-
 @MainActor
 final class ScreenOCRService {
     static let shared = ScreenOCRService()
@@ -38,30 +32,11 @@ final class ScreenOCRService {
     }
 
     func captureRegion() async throws -> (image: CGImage, pngData: Data?, releasePoint: CGPoint)? {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vesper-ocr-\(UUID().uuidString).png")
+        let tempURL = makeTempURL(prefix: "vesper-ocr", ext: "png")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-i", "-x", "-t", "png", tempURL.path]
-
-        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-            process.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
-            }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: error)
-            }
-        }
-
-        guard status == 0 else {
-            return nil
-        }
-        guard FileManager.default.fileExists(atPath: tempURL.path) else {
+        guard try await Self.runScreenCapture(arguments: ["-i", "-x", "-t", "png", tempURL.path]),
+              FileManager.default.fileExists(atPath: tempURL.path) else {
             return nil
         }
 
@@ -79,147 +54,51 @@ final class ScreenOCRService {
     }
 
     func captureFullScreen(on targetScreen: NSScreen? = nil) async throws -> ImageAttachment? {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vesper-screen-\(UUID().uuidString).jpg")
+        let tempURL = makeTempURL(prefix: "vesper-screen", ext: "jpg")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first
-        let args = Self.fullScreenCaptureArguments(for: screen, outputPath: tempURL.path)
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = args
-
-        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-            process.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
-            }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: error)
-            }
+        let args: [String]
+        if let screen, let rectArg = Self.cgCaptureRectArgument(for: screen.frame) {
+            args = ["-x", "-R", rectArg.spec, "-t", "jpg", tempURL.path]
+        } else {
+            args = ["-x", "-m", "-t", "jpg", tempURL.path]
         }
 
-        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
-            return nil
-        }
-
-        return await Task.detached(priority: .userInitiated) { () -> ImageAttachment? in
-            guard let rawData = try? Data(contentsOf: tempURL),
-                  let image = Self.decodeOwnedBitmap(from: rawData),
-                  let compressed = Self.compressForVision(image: image, maxLongEdge: 1600, quality: 0.82) else {
-                return nil
-            }
-            return ImageAttachment(
-                data: compressed.data,
-                mimeType: "image/jpeg",
-                pixelWidth: compressed.width,
-                pixelHeight: compressed.height,
-                label: "全屏截图"
-            )
-        }.value
+        return try await captureVisionAttachment(arguments: args, tempURL: tempURL, label: "全屏截图", quality: 0.82)
     }
 
     /// Captures a specific screen-coordinate rectangle (AppKit global screen coords, origin bottom-left)
     /// compositing all visible windows inside the region — used by Screen Canvas "Ask Hiyori".
     func captureScreenRect(_ rect: NSRect, label: String = "屏上圈画") async throws -> ImageAttachment? {
-        guard rect.width >= 16, rect.height >= 16 else { return nil }
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vesper-canvas-\(UUID().uuidString).jpg")
+        guard rect.width >= 16, rect.height >= 16,
+              let rectArg = Self.cgCaptureRectArgument(for: rect) else {
+            return nil
+        }
+        let tempURL = makeTempURL(prefix: "vesper-canvas", ext: "jpg")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        guard let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
-            ?? NSScreen.screens.first?.frame.maxY else {
-            return nil
-        }
-
-        let cgX = Int(rect.origin.x.rounded())
-        let cgY = Int((primaryMaxY - rect.maxY).rounded())
-        let cgW = max(16, Int(rect.width.rounded()))
-        let cgH = max(16, Int(rect.height.rounded()))
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "jpg", tempURL.path]
-
-        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-            process.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
-            }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: error)
-            }
-        }
-
-        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
-            return nil
-        }
-
-        return await Task.detached(priority: .userInitiated) { () -> ImageAttachment? in
-            guard let rawData = try? Data(contentsOf: tempURL),
-                  let image = Self.decodeOwnedBitmap(from: rawData),
-                  let compressed = Self.compressForVision(image: image, maxLongEdge: 1600, quality: 0.85) else {
-                return nil
-            }
-            return ImageAttachment(
-                data: compressed.data,
-                mimeType: "image/jpeg",
-                pixelWidth: compressed.width,
-                pixelHeight: compressed.height,
-                label: label
-            )
-        }.value
+        let args = ["-x", "-R", rectArg.spec, "-t", "jpg", tempURL.path]
+        return try await captureVisionAttachment(arguments: args, tempURL: tempURL, label: label, quality: 0.85)
     }
 
     /// Captures a lossless Retina PNG of an AppKit screen-coordinate rectangle (origin bottom-left),
     /// compositing both underlying apps and visible canvas ink.
     func captureLosslessPNG(rect: NSRect) async throws -> (image: NSImage, pngData: Data)? {
-        guard rect.width >= 16, rect.height >= 16 else { return nil }
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vesper-snip-\(UUID().uuidString).png")
+        guard rect.width >= 16, rect.height >= 16,
+              let rectArg = Self.cgCaptureRectArgument(for: rect) else {
+            return nil
+        }
+        let tempURL = makeTempURL(prefix: "vesper-snip", ext: "png")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        guard let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
-            ?? NSScreen.screens.first?.frame.maxY else {
-            return nil
-        }
-
-        let cgX = Int(rect.origin.x.rounded())
-        let cgY = Int((primaryMaxY - rect.maxY).rounded())
-        let cgW = max(16, Int(rect.width.rounded()))
-        let cgH = max(16, Int(rect.height.rounded()))
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "png", tempURL.path]
-
-        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-            process.terminationHandler = { finished in
-                continuation.resume(returning: finished.terminationStatus)
-            }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: error)
-            }
-        }
-
-        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
-            return nil
-        }
-
-        let pointSize = NSSize(width: CGFloat(cgW), height: CGFloat(cgH))
-        guard let data = try? Data(contentsOf: tempURL),
+        guard try await Self.runScreenCapture(arguments: ["-x", "-R", rectArg.spec, "-t", "png", tempURL.path]),
+              FileManager.default.fileExists(atPath: tempURL.path),
+              let data = try? Data(contentsOf: tempURL),
               let img = NSImage(data: data) else {
             return nil
         }
-        img.size = pointSize
+        img.size = NSSize(width: CGFloat(rectArg.width), height: CGFloat(rectArg.height))
         return (img, data)
     }
 
@@ -274,19 +153,87 @@ final class ScreenOCRService {
         return try await recognizeText(in: image)
     }
 
-    private static func fullScreenCaptureArguments(for screen: NSScreen?, outputPath: String) -> [String] {
-        guard let screen,
-              let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
-                ?? NSScreen.screens.first?.frame.maxY else {
-            return ["-x", "-m", "-t", "jpg", outputPath]
-        }
-        let frame = screen.frame
-        let cgX = Int(frame.origin.x.rounded())
-        let cgY = Int((primaryMaxY - frame.maxY).rounded())
-        let cgW = Int(frame.width.rounded())
-        let cgH = Int(frame.height.rounded())
-        return ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "jpg", outputPath]
+    nonisolated static func recognizeText(in image: CGImage) async throws -> String {
+        var textRequest = RecognizeTextRequest()
+        textRequest.recognitionLevel = .accurate
+        textRequest.recognitionLanguages = [
+            Locale.Language(identifier: "zh-Hans"),
+            Locale.Language(identifier: "en-US")
+        ]
+        textRequest.automaticallyDetectsLanguage = true
+        // Disable aggressive autocorrection so code identifiers, file paths, and symbols stay verbatim.
+        textRequest.usesLanguageCorrection = false
+
+        let observations = try await textRequest.perform(on: image)
+        return joinLines(observations)
     }
+
+    // MARK: - Shared ScreenCapture Helpers
+
+    private func makeTempURL(prefix: String, ext: String) -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString).\(ext)")
+    }
+
+    private func captureVisionAttachment(
+        arguments: [String],
+        tempURL: URL,
+        label: String,
+        quality: Double
+    ) async throws -> ImageAttachment? {
+        guard try await Self.runScreenCapture(arguments: arguments),
+              FileManager.default.fileExists(atPath: tempURL.path) else {
+            return nil
+        }
+
+        return await Task.detached(priority: .userInitiated) { () -> ImageAttachment? in
+            guard let rawData = try? Data(contentsOf: tempURL),
+                  let image = Self.decodeOwnedBitmap(from: rawData),
+                  let compressed = Self.compressForVision(image: image, maxLongEdge: 1600, quality: quality) else {
+                return nil
+            }
+            return ImageAttachment(
+                data: compressed.data,
+                mimeType: "image/jpeg",
+                pixelWidth: compressed.width,
+                pixelHeight: compressed.height,
+                label: label
+            )
+        }.value
+    }
+
+    private static func cgCaptureRectArgument(for rect: NSRect) -> (spec: String, width: Int, height: Int)? {
+        guard let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+            ?? NSScreen.screens.first?.frame.maxY else {
+            return nil
+        }
+        let cgX = Int(rect.origin.x.rounded())
+        let cgY = Int((primaryMaxY - rect.maxY).rounded())
+        let cgW = max(16, Int(rect.width.rounded()))
+        let cgH = max(16, Int(rect.height.rounded()))
+        return ("\(cgX),\(cgY),\(cgW),\(cgH)", cgW, cgH)
+    }
+
+    private static func runScreenCapture(arguments: [String]) async throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = arguments
+
+        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            process.terminationHandler = { finished in
+                continuation.resume(returning: finished.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+        return status == 0
+    }
+
+    // MARK: - Vision Bitmap & Line-Joining Utilities
 
     private nonisolated static func compressForVision(
         image: CGImage,
@@ -338,21 +285,6 @@ final class ScreenOCRService {
         return (mutableData as Data, targetW, targetH)
     }
 
-    nonisolated static func recognizeText(in image: CGImage) async throws -> String {
-        var textRequest = RecognizeTextRequest()
-        textRequest.recognitionLevel = .accurate
-        textRequest.recognitionLanguages = [
-            Locale.Language(identifier: "zh-Hans"),
-            Locale.Language(identifier: "en-US")
-        ]
-        textRequest.automaticallyDetectsLanguage = true
-        // Disable aggressive autocorrection so code identifiers, file paths, and symbols stay verbatim.
-        textRequest.usesLanguageCorrection = false
-
-        let observations = try await textRequest.perform(on: image)
-        return joinLines(observations)
-    }
-
     private nonisolated static func joinLines(_ observations: [RecognizedTextObservation]) -> String {
         struct LineBox {
             let text: String
@@ -367,7 +299,6 @@ final class ScreenOCRService {
         }
         guard !items.isEmpty else { return "" }
 
-        // Sort top-to-bottom (Vision origin is bottom-left), then left-to-right.
         let sorted = items.sorted { lhs, rhs in
             let midDiff = lhs.rect.midY - rhs.rect.midY
             let lineHeight = max(min(lhs.rect.height, rhs.rect.height), 0.008)

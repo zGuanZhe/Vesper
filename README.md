@@ -140,14 +140,15 @@
 
 | 协议 / 模块 | 当前实现 | 职责 |
 | :--- | :--- | :--- |
-| `AIProviderProtocol` | `OpenAICompatibleProvider` / `AntigravityProvider` | 统一流式对话、思考链与工具步骤分流、热进程池与 `vesper-cu` Computer Use |
+| `AIProviderProtocol` | `OpenAICompatibleProvider` / `AntigravityProvider` + `AntigravityWarmSessionPool` | 统一流式对话、思考链与工具步骤分流、常驻热进程池与 `vesper-cu` Computer Use |
+| `ComposerSendRouter` | 纯函数路由（`VesperCore`）+ `CardEvents` 强类型通道 | 统一调度 `/do` 操控、视频链接/时间戳查帧、自动识屏与跨层窗口事件 |
 | `AntigravityComputerUseProfile` | 自动托管 Profile 与环境自检 | 安装/升级轻量 `vesper-cu` Agent、清理控制标记与检测人工接管提示 |
 | `ComputerUseLivePreviewMonitor` | `DispatchSource` + `ScreenCaptureKit` | 实时接入 `codex-plus-cu` PiP 画面、`activity.json` 与原生应用预览回退 |
-| `ScreenCanvas` & `PinnedSnip` | `ScreenCanvasDocument` / `TrackpadInkStateMachine` / `PinnedSnipPanel` | 跨软件触控板涂鸦状态机、跟滚几何变换、导出截图与置顶贴图管理 |
+| `ScreenCanvas` & `PinnedSnip` | `ScreenCanvasDocument` / `TrackpadInkStateMachine` / `PinnedSnipPanel` + `PinnedSnipManager` | 跨软件触控板涂鸦状态机、跟滚几何变换、导出截图与置顶贴图管理 |
 | `MarkdownMathParser` | `MarkdownMathParser` + `MarkdownMathView` | 分离 Markdown 与行内/块级 LaTeX，通过 `Textual` + `SwiftUIMath` 原生渲染 |
-| `MusicBeatDetector` & `MusicRhythmService` | 进程级 Process Tap + 3-Band Tempogram | 隔离采集 EchoMusic 音频并驱动 60fps 锁相四小节全身编舞 |
+| `MusicBeatDetector` & `MusicRhythmService` | 进程级 Process Tap + `MusicProcessTapDSP` | 隔离采集 EchoMusic 音频并驱动 60fps 锁相四小节全身编舞 |
 | `SessionStoreProtocol` | `LocalFileSessionStore` / `InMemorySessionStore` | 原子持久化（`0600`）、置顶保活、检索与 Markdown 导出 |
-| `ContextSourceProtocol` | `SelectionCaptureService` / `ScreenOCRService` | 跨应用划词、区域 OCR、贴图截屏与发送时自动整屏截取 |
+| `SelectionCaptureService` & `ScreenOCRService` | 划词引擎 + 统一 `screencapture` / Vision OCR | 跨应用划词、区域 OCR、贴图截屏与发送时自动整屏截取 |
 
 ## 依赖致谢
 

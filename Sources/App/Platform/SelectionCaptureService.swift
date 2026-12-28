@@ -6,9 +6,7 @@ import VesperCore
 import OpenSelection
 
 @MainActor
-final class SelectionCaptureService: ContextSourceProtocol {
-    let origin: ContextOrigin = .selection
-
+final class SelectionCaptureService {
     private nonisolated static let logger = Logger(subsystem: "com.guan.Vesper", category: "selection")
 
     var isEnabled: () -> Bool = { true }

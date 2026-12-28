@@ -20,38 +20,17 @@ final class CardPanelController {
     private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
     private nonisolated(unsafe) var resignKeyWindowObserver: NSObjectProtocol?
 
-    var onOpenSettings: (() -> Void)?
+    var onWindowAction: ((CardWindowAction) -> Void)?
     var onDidBecomeKey: (() -> Void)?
     var onDidHide: (() -> Void)?
     var onWidthModeChanged: (() -> Void)?
-    var onRequestCaptureFullScreen: (() -> Void)?
-    var onRequestToggleScreenCanvas: (() -> Void)?
-    var onRequestSnipToPin: (() -> Void)?
 
     init(coordinator: CardSessionCoordinator, isBranch: Bool = false) {
         self.coordinator = coordinator
         self.isBranch = isBranch
 
-        coordinator.onRequestDismiss = { [weak self] in
-            self?.hide()
-        }
-        coordinator.onRequestFocusComposer = { [weak self] in
-            self?.focusComposer()
-        }
-        coordinator.onRequestOpenSettings = { [weak self] in
-            self?.onOpenSettings?()
-        }
-        coordinator.onPinChanged = { [weak self] pinned in
-            self?.panel?.level = pinned ? .statusBar : .floating
-        }
-        coordinator.onRequestCaptureFullScreen = { [weak self] in
-            self?.onRequestCaptureFullScreen?()
-        }
-        coordinator.onRequestToggleScreenCanvas = { [weak self] in
-            self?.onRequestToggleScreenCanvas?()
-        }
-        coordinator.onRequestSnipToPin = { [weak self] in
-            self?.onRequestSnipToPin?()
+        coordinator.onWindowAction = { [weak self] action in
+            self?.handleWindowAction(action)
         }
 
         reduceTransparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -295,10 +274,6 @@ final class CardPanelController {
         }
     }
 
-    func toggleFromHotkey() {
-        startNewConversationFromHotkey()
-    }
-
     func show(near anchorPoint: CGPoint? = nil, focusComposer shouldFocus: Bool = true) {
         growsUpwardAnchor = false
         isCompanionDocked = false
@@ -320,14 +295,6 @@ final class CardPanelController {
             size: CGSize(width: targetWidth, height: targetHeight),
             focusComposer: shouldFocus
         )
-    }
-
-    func showAtOrigin(_ origin: CGPoint, initialSize: CGSize, focusComposer shouldFocus: Bool = true) {
-        let panel = ensurePanel()
-        panel.updateAppearance(coordinator.settingsStore.settings.appearance)
-        syncAccessibilitySurface()
-        lastDesiredHeight = initialSize.height
-        presentPanel(panel, origin: origin, size: initialSize, focusComposer: shouldFocus)
     }
 
     func hide() {
@@ -445,6 +412,21 @@ final class CardPanelController {
         }
     }
 
+    // MARK: - Window Action Dispatch
+
+    private func handleWindowAction(_ action: CardWindowAction) {
+        switch action {
+        case .dismiss:
+            hide()
+        case .focusComposer:
+            focusComposer()
+        case .pinChanged(let pinned):
+            panel?.level = pinned ? .statusBar : .floating
+        case .openSettings, .spawnBranch, .captureOCR, .toggleAutoScreen, .toggleScreenCanvas, .snipToPin:
+            onWindowAction?(action)
+        }
+    }
+
     // MARK: - Private
 
     private func presentPanel(
@@ -528,7 +510,7 @@ final class CardPanelController {
                 self.onWidthModeChanged?()
             },
             onOpenSettings: { [weak self] in
-                self?.onOpenSettings?()
+                self?.onWindowAction?(.openSettings)
             },
             onClose: { [weak self] in
                 self?.hide()
@@ -559,10 +541,10 @@ final class CardPanelController {
                 self.coordinator.copyContextOrLatestAnswer()
                 return true
             case .attachFullScreen:
-                self.onRequestCaptureFullScreen?()
+                self.onWindowAction?(.toggleAutoScreen)
                 return true
             case .openSettings:
-                self.onOpenSettings?()
+                self.onWindowAction?(.openSettings)
                 return true
             case .undoRestore:
                 if self.coordinator.composerText.isEmpty && self.coordinator.hasPreviousSessionToRestore {

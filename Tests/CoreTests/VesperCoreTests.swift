@@ -1248,4 +1248,115 @@ struct VesperCoreTests {
         #expect(AntigravityComputerUseProfile.ensureInstalled(at: tmpProfile) == true)
         #expect(try String(contentsOf: tmpProfile, encoding: .utf8) == "custom user prompt")
     }
+
+    @Test("ComposerSendRouter deterministically routes /do, video links, frame timestamps, and auto-screen defaults")
+    func composerSendRouterPlans() {
+        let empty = ComposerSendRouter.plan(.init(
+            rawText: "   ",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: false,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        #expect(empty == .noop)
+
+        let bareDo = ComposerSendRouter.plan(.init(
+            rawText: "/do   ",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: false,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        #expect(bareDo == .noop)
+
+        let doTask = ComposerSendRouter.plan(.init(
+            rawText: "/do 帮我打开 Safari 查一下",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: false,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        if case .sendTurn(let display, _, let tag, _, let promote, let autoCap, _) = doTask {
+            #expect(display == "帮我打开 Safari 查一下")
+            #expect(tag == "computer_use")
+            #expect(promote == true)
+            #expect(autoCap == false)
+        } else {
+            Issue.record("Expected /do to plan a promoted Computer Use turn")
+        }
+
+        let videoLink = ComposerSendRouter.plan(.init(
+            rawText: "https://www.bilibili.com/video/BV1xx411c7mD",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: false,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        #expect(videoLink == .summarizeVideo)
+
+        let frameQuery = ComposerSendRouter.plan(.init(
+            rawText: "看看 05:20 的画面讲了什么",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: false,
+            hasExistingMessages: true,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ))
+        if case .fetchVideoFrameAndAsk(let url, let sec, let display, _, _) = frameQuery {
+            #expect(url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            #expect(sec == 320)
+            #expect(display.contains("05:20"))
+        } else {
+            Issue.record("Expected video timestamp question to plan frame fetch")
+        }
+
+        let autoScreenEmpty = ComposerSendRouter.plan(.init(
+            rawText: "",
+            hasManualImage: false,
+            isAutoScreenCaptureEnabled: true,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        if case .sendTurn(let display, _, _, _, let promote, let autoCap, _) = autoScreenEmpty {
+            #expect(display == ComposerSendRouter.defaultScreenQuestion)
+            #expect(promote == false)
+            #expect(autoCap == true)
+        } else {
+            Issue.record("Expected auto-screen empty input to use default screen question")
+        }
+
+        // Manual image overrides redundant auto-screen capture.
+        let manualImagePlan = ComposerSendRouter.plan(.init(
+            rawText: "看这张图",
+            hasManualImage: true,
+            isAutoScreenCaptureEnabled: true,
+            hasExistingMessages: false,
+            hasInheritedMessages: false,
+            contextText: nil,
+            subSelectionText: nil,
+            activeVideoURL: nil
+        ))
+        if case .sendTurn(_, _, _, _, _, let autoCap, _) = manualImagePlan {
+            #expect(autoCap == false)
+        } else {
+            Issue.record("Expected manual image to bypass auto-screen capture")
+        }
+    }
 }

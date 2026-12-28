@@ -39,7 +39,7 @@ struct CompanionJournalView: View {
                 }
             }
 
-            Section("记一笔陪伴手账（写入统一 agy-soul）") {
+            Section("记录陪伴手账") {
                 TextField("写下今天值得记住的小事、偏好或约定…", text: $newJournalText)
                     .textFieldStyle(.roundedBorder)
 
@@ -63,7 +63,7 @@ struct CompanionJournalView: View {
                 }
             }
 
-            Section("近期陪伴手账（可置顶 / 删除，完全透明）") {
+            Section("近期陪伴手账") {
                 if let bundle, !bundle.entries.isEmpty {
                     ForEach(bundle.entries) { entry in
                         HStack(alignment: .top, spacing: 8) {
@@ -112,14 +112,14 @@ struct CompanionJournalView: View {
                         .padding(.vertical, 2)
                     }
                 } else {
-                    Text("还没有手账条目喔——可以在上面随手记一条，或日常聊天后自动克制沉淀。")
+                    Text("还没有手账条目，可以在上方记录或从日常对话自动沉淀。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Section("共享事实与彼此印象（直接编辑修正）") {
-                DisclosureGroup("展开编辑 shared / core 记忆原文", isExpanded: $showFactsEditor) {
+            Section("共享事实与印象") {
+                DisclosureGroup("编辑共享事实与印象原文", isExpanded: $showFactsEditor) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("共享事实（跨角色通用）")
                             .font(.caption)
@@ -208,10 +208,10 @@ struct CompanionJournalView: View {
                 self.isBusy = false
                 if ok {
                     self.newJournalText = ""
-                    self.statusBanner = "已同步写入 agy-soul 陪伴手账。"
+                    self.statusBanner = "已保存到陪伴手账。"
                     self.reloadBundle()
                 } else {
-                    self.statusBanner = "写入失败，请确认 ~/.gemini/config/agy-soul 已就绪。"
+                    self.statusBanner = "写入失败，请检查本地角色记忆目录是否就绪。"
                 }
             }
         }
@@ -247,7 +247,7 @@ struct CompanionJournalView: View {
             let ok2 = AgySoulBridge.saveCoreImpressions(c)
             await MainActor.run {
                 self.isBusy = false
-                self.statusBanner = (ok1 && ok2) ? "已保存共享事实与核心印象。" : "保存部分失败，请检查 agy-soul 权限。"
+                self.statusBanner = (ok1 && ok2) ? "已保存共享事实与核心印象。" : "保存部分失败，请检查文件写入权限。"
                 self.reloadBundle()
             }
         }

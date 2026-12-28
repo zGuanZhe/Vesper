@@ -116,42 +116,6 @@ final class GlassTuningConfig {
         notifyChanged()
     }
 
-    func applyPresetSpotlightDark() {
-        backdropMode = .clearOverMaterial
-        glassVariant = -1
-        materialKind = .hudWindow
-        materialAlpha = 0.62
-        tintAlpha = 0.0
-        tintGray = 0.08
-        scrimAlpha = 0.16
-        wellAlpha = 0.22
-        cornerRadius = 24
-        showCustomRim = false
-        useInnerGlassButtons = false
-        prominentSolidFill = false
-        interactiveGlass = true
-        controlBorderAlpha = 0.16
-        notifyChanged()
-    }
-
-    func applyPresetUltraClear() {
-        backdropMode = .clearOverMaterial
-        glassVariant = -1
-        materialKind = .underWindowBackground
-        materialAlpha = 0.34
-        tintAlpha = 0.0
-        tintGray = 0.05
-        scrimAlpha = 0.22
-        wellAlpha = 0.26
-        cornerRadius = 26
-        showCustomRim = true
-        useInnerGlassButtons = false
-        prominentSolidFill = false
-        interactiveGlass = true
-        controlBorderAlpha = 0.20
-        notifyChanged()
-    }
-
     func applyPresetNativeRegular() {
         backdropMode = .regular
         glassVariant = -1

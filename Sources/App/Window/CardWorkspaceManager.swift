@@ -17,27 +17,9 @@ final class CardWorkspaceManager {
     private let selectionService = SelectionCaptureService()
     private var hotkeyOpenGeneration: UInt64 = 0
 
-    var onOpenSettings: (() -> Void)? {
-        didSet {
-            primaryController.onOpenSettings = onOpenSettings
-            for branch in branchControllers.values {
-                branch.onOpenSettings = onOpenSettings
-            }
-        }
-    }
     var companionHeadAnchorProvider: (() -> NSRect?)?
-    var onCompanionStreamingChanged: ((Bool) -> Void)?
-    var onCompanionSpeechDelta: ((String) -> Void)?
-    var onCompanionMood: ((CompanionMood) -> Void)?
-    var onCompanionNudge: ((String) -> Void)?
-    var onTurnCompleted: ((TurnCompletionInfo) -> Void)?
-    var onSpeechTurnBegan: ((String?) -> Void)?
-    var onSpeechDelta: ((String, String?) -> Void)?
-    var onSpeechTurnFinished: ((String?) -> Void)?
-    var onBargeIn: (() -> Void)?
-    var onCardVisibilityChanged: ((Bool) -> Void)?
-    var onRequestToggleScreenCanvas: (() -> Void)?
-    var onRequestSnipToPin: (() -> Void)?
+    var onCompanionEvent: ((CompanionSessionEvent) -> Void)?
+    var onWorkspaceAction: ((WorkspaceAction) -> Void)?
 
     init(
         settingsStore: SettingsStore = .shared,
@@ -109,7 +91,7 @@ final class CardWorkspaceManager {
             initialContext: initialContext
         )
         if primaryController.isVisible {
-            onCompanionNudge?("attentive")
+            onCompanionEvent?(.nudge("attentive"))
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {
                 primaryController.setSqueezedWidth(nil)
@@ -131,7 +113,7 @@ final class CardWorkspaceManager {
             primaryController.coordinator.composerText = hint
         }
         if primaryController.isVisible {
-            onCompanionNudge?("attentive")
+            onCompanionEvent?(.nudge("attentive"))
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {
                 primaryController.setSqueezedWidth(nil)
@@ -151,7 +133,7 @@ final class CardWorkspaceManager {
         primaryController.coordinator.pendingImage = image
         primaryController.coordinator.errorMessage = nil
         if primaryController.isVisible {
-            onCompanionNudge?("attentive")
+            onCompanionEvent?(.nudge("attentive"))
             ensureInRibbon(primaryController.coordinator.windowID)
             if visibleOrderedControllers.count <= 1 {
                 primaryController.setSqueezedWidth(nil)
@@ -162,7 +144,7 @@ final class CardWorkspaceManager {
     }
 
     func dismissAllCards() {
-        onBargeIn?()
+        onCompanionEvent?(.bargeIn)
         let visible = allControllers.filter { $0.isVisible }
         guard !visible.isEmpty else { return }
         for controller in visible {
@@ -172,7 +154,7 @@ final class CardWorkspaceManager {
             }
             controller.hide()
         }
-        onCardVisibilityChanged?(false)
+        onWorkspaceAction?(.cardVisibilityChanged(false))
         selectionService.stop()
     }
 
@@ -296,7 +278,6 @@ final class CardWorkspaceManager {
             sessionStore: sessionStore
         )
         let branchController = CardPanelController(coordinator: branchCoordinator, isBranch: true)
-        branchController.onOpenSettings = onOpenSettings
         wireController(branchController)
 
         let branchID = branchCoordinator.windowID
@@ -444,58 +425,50 @@ final class CardWorkspaceManager {
             }
             self.syncSelectionMonitor()
         }
-        controller.coordinator.onRequestBranch = { [weak self, weak controller] request in
+        controller.onWindowAction = { [weak self, weak controller] action in
             guard let self, let controller else { return }
-            self.spawnBranch(from: controller, request: request)
-        }
-        controller.onRequestCaptureFullScreen = { [weak self, weak controller] in
-            guard let self, let controller else { return }
-            self.triggerFullScreenCapture(for: controller)
-        }
-        controller.onRequestToggleScreenCanvas = { [weak self] in
-            self?.onRequestToggleScreenCanvas?()
-        }
-        controller.onRequestSnipToPin = { [weak self] in
-            self?.onRequestSnipToPin?()
+            self.handleWindowAction(action, from: controller)
         }
         controller.coordinator.onRequestCaptureScreenForSend = { [weak self, weak controller] in
             guard let self, let controller else { return nil }
             return await self.captureScreenForOutgoingTurn(for: controller)
         }
-        controller.coordinator.onStreamingStateChanged = { [weak self] _ in
+        controller.coordinator.onCompanionEvent = { [weak self] event in
             guard let self else { return }
-            let anyStreaming = self.allControllers.contains { $0.coordinator.isStreaming }
-            self.onCompanionStreamingChanged?(anyStreaming)
+            switch event {
+            case .streamingChanged:
+                let anyStreaming = self.allControllers.contains { $0.coordinator.isStreaming }
+                self.onCompanionEvent?(.streamingChanged(anyStreaming))
+            case .assistantFinished:
+                self.onCompanionEvent?(.nudge("finish"))
+            default:
+                self.onCompanionEvent?(event)
+            }
         }
-        controller.coordinator.onAssistantDelta = { [weak self] delta in
-            self?.onCompanionSpeechDelta?(delta)
-        }
-        controller.coordinator.onCompanionMood = { [weak self] mood in
-            self?.onCompanionMood?(mood)
-        }
-        controller.coordinator.onAssistantFinished = { [weak self] in
-            self?.onCompanionNudge?("finish")
-        }
-        controller.coordinator.onTurnCompleted = { [weak self] info in
-            self?.onTurnCompleted?(info)
-        }
-        controller.coordinator.onSpeechTurnBegan = { [weak self] actionTag in
-            self?.onSpeechTurnBegan?(actionTag)
-        }
-        controller.coordinator.onSpeechDelta = { [weak self] delta, actionTag in
-            self?.onSpeechDelta?(delta, actionTag)
-        }
-        controller.coordinator.onSpeechTurnFinished = { [weak self] actionTag in
-            self?.onSpeechTurnFinished?(actionTag)
-        }
-        controller.coordinator.onBargeIn = { [weak self] in
-            self?.onBargeIn?()
+    }
+
+    private func handleWindowAction(_ action: CardWindowAction, from controller: CardPanelController) {
+        switch action {
+        case .openSettings:
+            onWorkspaceAction?(.openSettings)
+        case .spawnBranch(let request):
+            spawnBranch(from: controller, request: request)
+        case .captureOCR:
+            triggerOCRCapture()
+        case .toggleAutoScreen:
+            triggerFullScreenCapture(for: controller)
+        case .toggleScreenCanvas:
+            onWorkspaceAction?(.toggleScreenCanvas)
+        case .snipToPin:
+            onWorkspaceAction?(.snipToPin)
+        case .dismiss, .focusComposer, .pinChanged:
+            break
         }
     }
 
     private func syncSelectionMonitor() {
         let visible = hasAnyVisibleCard
-        onCardVisibilityChanged?(visible)
+        onWorkspaceAction?(.cardVisibilityChanged(visible))
         if visible {
             selectionService.start { [weak self] captured in
                 guard let self else { return }

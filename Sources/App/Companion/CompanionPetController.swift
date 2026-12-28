@@ -35,6 +35,7 @@ final class CompanionPetController: NSObject {
     private var recentReplyBuffer: String = ""
     private var explicitMoodSeenInTurn: Bool = false
     private var lastInferredMood: CompanionMood?
+    private var speechVisemeParser = CompanionSpeechVisemeParser()
     private var pendingAffectiveBaseline: AffectiveLive2DBaseline?
     private var activeModelDirectoryURL: URL
     private var isChatOpen: Bool = false
@@ -263,12 +264,15 @@ final class CompanionPetController: NSObject {
         let clampedIntensity = min(max(intensity, 0.3), 1.6)
         webView.evaluateJavaScript(
             String(
-                format: "window.vesperPet?.setMusicRhythm(%.3f, %.1f, %d, %@, %.2f);",
+                format: "window.vesperPet?.setMusicRhythm(%.3f, %.1f, %d, %@, %.2f, %.3f, %.3f, %.3f);",
                 frame.energy,
                 frame.estimatedBPM,
                 frame.beatSerial,
                 frame.isActive ? "true" : "false",
-                clampedIntensity
+                clampedIntensity,
+                frame.tempoNorm,
+                frame.punchiness,
+                frame.beatStrength
             ),
             completionHandler: nil
         )
@@ -355,6 +359,7 @@ final class CompanionPetController: NSObject {
             recentReplyBuffer = ""
             explicitMoodSeenInTurn = false
             lastInferredMood = nil
+            speechVisemeParser.reset()
         }
         guard isLoaded, let webView = panel?.webView else { return }
         webView.evaluateJavaScript("window.vesperPet?.setStreaming(\(streaming ? "true" : "false"));", completionHandler: nil)
@@ -363,8 +368,11 @@ final class CompanionPetController: NSObject {
     func handleAssistantDelta(_ delta: String) {
         lastLocalActivityTime = CACurrentMediaTime()
         guard isLoaded, let webView = panel?.webView else { return }
-        let intensity = min(0.95, 0.55 + Double(min(delta.count, 14)) * 0.03)
-        webView.evaluateJavaScript("window.vesperPet?.pulseSpeech(\(String(format: "%.2f", intensity)));", completionHandler: nil)
+
+        let visemes = speechVisemeParser.push(delta)
+        if !visemes.isEmpty {
+            webView.evaluateJavaScript("window.vesperPet?.enqueueSpeechVisemes('\(visemes)');", completionHandler: nil)
+        }
 
         // Accumulate rolling text so 1-2 char SSE chunks reliably trigger semantic moods
         // across both Fast Gateway and Antigravity streams.

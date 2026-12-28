@@ -227,17 +227,18 @@ final class CompanionVoiceCoordinator: NSObject, AVAudioPlayerDelegate {
         let avgDB = Double(player.averagePower(forChannel: 0))
         let peakDB = Double(player.peakPower(forChannel: 0))
 
-        // Map -48 dB .. -4 dB smoothly into [0.0, 0.94] mouth opening.
-        let normLevel = min(max((avgDB + 48.0) / 44.0, 0.0), 1.0)
-        let targetOpen = pow(normLevel, 1.35) * 0.94
+        // Map -44 dB .. -6 dB cleanly into [0.0, 0.62] gentle VBridger mouth opening
+        // so quiet pauses close lips fully and normal voice never stretches into a wide yawn.
+        let normLevel = min(max((avgDB + 44.0) / 38.0, 0.0), 1.0)
+        let targetOpen = normLevel < 0.05 ? 0.0 : pow(normLevel, 1.45) * 0.62
 
-        // Crest factor (peak - avg dB) modulates mouth width/roundness subtly between vowels & consonants.
+        // Crest factor (peak - avg dB) smoothly shapes wide (A/I/E) vs rounded (O/U) vowels.
         let crest = min(max(peakDB - avgDB, 0.0), 18.0)
-        let targetForm = normLevel > 0.06 ? min(max((crest - 6.5) * 0.032, -0.22), 0.28) : 0.0
+        let targetForm = normLevel > 0.08 ? min(max((crest - 6.8) * 0.036, -0.28), 0.28) : 0.0
 
-        let alpha = targetOpen > smoothedOpenY ? 0.56 : 0.34
+        let alpha = targetOpen > smoothedOpenY ? 0.42 : 0.26
         smoothedOpenY += (targetOpen - smoothedOpenY) * alpha
-        smoothedForm += (targetForm - smoothedForm) * 0.30
+        smoothedForm += (targetForm - smoothedForm) * 0.24
 
         onAudioLipSync?(smoothedOpenY, smoothedForm)
     }

@@ -111,6 +111,8 @@ function emitAtomicEvent(event) {
 }
 
 function main() {
+  if (process.env.VESPER_EMBEDDED_CALLER === '1') return;
+
   const payload = safeReadStdin();
   if (!payload) return;
 

@@ -87,7 +87,7 @@ struct GlassHeaderIconButton: View {
         }
         .overlay {
             if tuning.controlBorderAlpha > 0.001 && !tuning.useInnerGlassButtons {
-                Circle().strokeBorder(borderColor, lineWidth: 0.6)
+                Circle().strokeBorder(borderGradient, lineWidth: 0.6)
             }
         }
         .scaleEffect(isHovering ? 1.06 : 1.0)
@@ -117,20 +117,33 @@ struct GlassHeaderIconButton: View {
 
     private var backgroundFill: Color {
         if isActive {
-            return activeTint.opacity(colorScheme == .dark ? 0.28 : 0.22)
+            return activeTint.opacity(colorScheme == .dark ? 0.32 : 0.22)
         }
         if colorScheme == .dark {
-            return Color.white.opacity(isHovering ? 0.15 : 0.07)
+            return Color.white.opacity(isHovering ? 0.16 : 0.08)
         }
         return Color.black.opacity(isHovering ? 0.10 : 0.05)
     }
 
-    private var borderColor: Color {
+    private var borderGradient: LinearGradient {
         if isActive {
-            return activeTint.opacity(colorScheme == .dark ? 0.55 : 0.45)
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(colorScheme == .dark ? 0.42 : 0.65),
+                    activeTint.opacity(colorScheme == .dark ? 0.55 : 0.45)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
         let alpha = tuning.controlBorderAlpha
-        return colorScheme == .dark ? Color.white.opacity(alpha) : Color.black.opacity(alpha * 0.7)
+        return LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(alpha * 1.65), Color.white.opacity(alpha * 0.55)]
+                : [Color.white.opacity(0.68), Color.black.opacity(alpha * 0.65)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     private var foreground: Color {

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import VesperCore
 
@@ -35,6 +36,8 @@ final class CardWorkspaceManager {
     var onSpeechTurnFinished: ((String?) -> Void)?
     var onBargeIn: (() -> Void)?
     var onCardVisibilityChanged: ((Bool) -> Void)?
+    var onRequestToggleScreenCanvas: (() -> Void)?
+    var onRequestSnipToPin: (() -> Void)?
 
     init(
         settingsStore: SettingsStore = .shared,
@@ -79,6 +82,11 @@ final class CardWorkspaceManager {
         let companionAnchor = companionHeadAnchorProvider?()
         let frontApp = NSWorkspace.shared.frontmostApplication
         let isExternalFrontApp = (frontApp != nil && frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier)
+
+        if isExternalFrontApp, let frontApp {
+            let summary = Self.describeExternalApp(frontApp)
+            primaryController.coordinator.updateExternalFrontmostContext(summary)
+        }
 
         guard isExternalFrontApp else {
             presentPrimaryFromHotkey(companionAnchor: companionAnchor, initialContext: nil)
@@ -132,16 +140,69 @@ final class CardWorkspaceManager {
         syncSelectionMonitor()
     }
 
+    /// Opens Hiyori's primary card right above her head with an annotated screen-canvas capture attached.
+    func openPrimaryWithAnnotatedImage(_ image: ImageAttachment) {
+        let companionAnchor = companionHeadAnchorProvider?()
+        if !primaryController.isVisible {
+            primaryController.startNewConversationFromHotkey(preferredCompanionFrame: companionAnchor)
+        } else {
+            primaryController.restoreAfterCapture(focus: true)
+        }
+        primaryController.coordinator.pendingImage = image
+        primaryController.coordinator.errorMessage = nil
+        if primaryController.isVisible {
+            onCompanionNudge?("attentive")
+            ensureInRibbon(primaryController.coordinator.windowID)
+            if visibleOrderedControllers.count <= 1 {
+                primaryController.setSqueezedWidth(nil)
+            }
+        }
+        primaryController.focusComposer()
+        syncSelectionMonitor()
+    }
+
     func dismissAllCards() {
         onBargeIn?()
         let visible = allControllers.filter { $0.isVisible }
         guard !visible.isEmpty else { return }
         for controller in visible {
             controller.coordinator.stopVoiceDictationIfActive()
+            if controller.coordinator.isComputerUseExecuting {
+                controller.coordinator.stopStreaming()
+            }
             controller.hide()
         }
         onCardVisibilityChanged?(false)
         selectionService.stop()
+    }
+
+    private static func describeExternalApp(_ app: NSRunningApplication) -> String? {
+        let name = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let bundleID = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !name.isEmpty || !bundleID.isEmpty else { return nil }
+
+        var parts: [String] = []
+        if !name.isEmpty && !bundleID.isEmpty {
+            parts.append("\(name) (\(bundleID))")
+        } else {
+            parts.append(!name.isEmpty ? name : bundleID)
+        }
+
+        if AXIsProcessTrusted() {
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            var focusedWindow: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success,
+               let winRef = focusedWindow {
+                var titleRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winRef as! AXUIElement, kAXTitleAttribute as CFString, &titleRef) == .success,
+                   let title = (titleRef as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !title.isEmpty {
+                    let clipped = title.count > 64 ? String(title.prefix(63)) + "…" : title
+                    parts.append("窗口: \(clipped)")
+                }
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     func companionDidMove(to frame: NSRect) {
@@ -390,6 +451,12 @@ final class CardWorkspaceManager {
         controller.onRequestCaptureFullScreen = { [weak self, weak controller] in
             guard let self, let controller else { return }
             self.triggerFullScreenCapture(for: controller)
+        }
+        controller.onRequestToggleScreenCanvas = { [weak self] in
+            self?.onRequestToggleScreenCanvas?()
+        }
+        controller.onRequestSnipToPin = { [weak self] in
+            self?.onRequestSnipToPin?()
         }
         controller.coordinator.onRequestCaptureScreenForSend = { [weak self, weak controller] in
             guard let self, let controller else { return nil }

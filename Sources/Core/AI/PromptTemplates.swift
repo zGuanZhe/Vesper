@@ -192,7 +192,8 @@ public enum PromptTemplates {
             case .bilibili:
                 linkRule = "关键节点请附上可点击的时间戳链接，格式为 `[mm:ss](\(parsed.url)?t=秒数)`（若原链接已有参数则改用 `&t=秒数`）。"
             case .youtube:
-                linkRule = "关键节点请附上可点击的时间戳链接，格式为 `[mm:ss](\(parsed.url)&t=秒数s)`。"
+                let sep = parsed.url.contains("?") ? "&" : "?"
+                linkRule = "关键节点请附上可点击的时间戳链接，格式为 `[mm:ss](\(parsed.url)\(sep)t=秒数s)`。"
             case .web:
                 linkRule = "关键节点请附上 `[mm:ss]` 时间戳。"
             }

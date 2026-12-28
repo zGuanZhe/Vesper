@@ -18,6 +18,7 @@ final class CardSessionCoordinator {
     let sessionStore: any SessionStoreProtocol
     var actionRegistry: ActionRegistry
     let speechInput = NativeSpeechInputController()
+    let livePreview = ComputerUseLivePreviewMonitor()
 
     var phase: CardDisplayPhase = .hidden
     var sessionID: UUID = UUID()
@@ -38,10 +39,22 @@ final class CardSessionCoordinator {
     var subSelection: SubSelection?
     var composerText: String = ""
     var isPinned: Bool = false
+    var isWindowFocused: Bool = true
+    var isContentRevealed: Bool = true
     var isRecognizingOCR: Bool = false
     var errorMessage: String?
     var copiedFeedbackID: String?
     var recentSessions: [ConversationSession] = []
+    var lastExternalAppContext: String?
+    var activeToolActivity: ToolActivityEvent?
+    var isComputerUseExecuting: Bool = false
+    var showLivePreviewExpanded: Bool = true
+    var isAwaitingManualTakeover: Bool = false
+
+    var hasLivePreviewCard: Bool {
+        guard !isBranchWindow, sessionBackend == .antigravity else { return false }
+        return isComputerUseExecuting || livePreview.latestFrame != nil
+    }
 
     var onRequestDismiss: (() -> Void)?
     var onRequestFocusComposer: (() -> Void)?
@@ -49,6 +62,8 @@ final class CardSessionCoordinator {
     var onPinChanged: ((Bool) -> Void)?
     var onRequestBranch: ((BranchLaunchRequest) -> Void)?
     var onRequestCaptureFullScreen: (() -> Void)?
+    var onRequestToggleScreenCanvas: (() -> Void)?
+    var onRequestSnipToPin: (() -> Void)?
     var onRequestCaptureScreenForSend: (() async -> ImageAttachment?)?
     var onStreamingStateChanged: ((Bool) -> Void)?
     var onAssistantDelta: ((String) -> Void)?
@@ -123,6 +138,28 @@ final class CardSessionCoordinator {
         errorMessage = nil
     }
 
+    func updateExternalFrontmostContext(_ contextSummary: String?) {
+        let trimmed = contextSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            lastExternalAppContext = trimmed
+        }
+    }
+
+    func prewarmAntigravityIfNeeded() {
+        guard sessionBackend == .antigravity, settingsStore.isAntigravityCLIInstalled else { return }
+        let provider = settingsStore.makeAntigravityProvider(sessionKey: windowID)
+        let config = provider.makeWorkerConfig(model: activeModelDisplay)
+        let key = windowID
+        let resumeID = externalSessionID
+        Task.detached(priority: .utility) {
+            AntigravityWarmSessionPool.shared.prewarm(
+                sessionKey: key,
+                config: config,
+                resumeConversationID: resumeID
+            )
+        }
+    }
+
     func switchBackend(_ backend: ChatBackendKind) {
         guard !isStreaming else { return }
         settingsStore.settings.chatBackend = backend
@@ -130,6 +167,12 @@ final class CardSessionCoordinator {
             sessionBackend = backend
             // Switching backend inside an existing session starts a clean external thread ID.
             externalSessionID = nil
+            isAwaitingManualTakeover = false
+            livePreview.clear()
+            AntigravityWarmSessionPool.shared.invalidate(sessionKey: windowID)
+        }
+        if backend == .antigravity {
+            prewarmAntigravityIfNeeded()
         }
     }
 
@@ -138,8 +181,7 @@ final class CardSessionCoordinator {
         case .openAICompatible:
             return settingsStore.settings.effectiveModel(forVision: false)
         case .antigravity:
-            let m = settingsStore.settings.antigravityModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return m.isEmpty ? AppSettings.defaultAntigravityModel : m
+            return settingsStore.settings.effectiveAntigravityModel
         }
     }
 
@@ -174,7 +216,16 @@ final class CardSessionCoordinator {
         case .openAICompatible:
             settingsStore.settings.defaultModel = trimmed
         case .antigravity:
-            settingsStore.settings.antigravityModel = trimmed
+            let prev = settingsStore.settings.effectiveAntigravityModel
+            if settingsStore.settings.antigravityUseLeanCUAgent {
+                settingsStore.settings.antigravityCUModel = trimmed
+            } else {
+                settingsStore.settings.antigravityModel = trimmed
+            }
+            if prev != trimmed {
+                AntigravityWarmSessionPool.shared.invalidate(sessionKey: windowID)
+                prewarmAntigravityIfNeeded()
+            }
         }
     }
 
@@ -367,6 +418,9 @@ final class CardSessionCoordinator {
             if !settingsStore.settings.restoreLastSessionOnReopen && !isStreaming {
                 resetSessionState()
             }
+        }
+        if sessionBackend == .antigravity {
+            prewarmAntigravityIfNeeded()
         }
         refreshRecentSessions()
     }
@@ -644,12 +698,39 @@ final class CardSessionCoordinator {
         }
     }
 
+    func continueAfterManualTakeover() {
+        guard !isStreaming else { return }
+        isAwaitingManualTakeover = false
+        sendTurn(
+            displayText: "弄好啦，继续吧～",
+            promptText: "我这边已经处理好啦，请你看看当前界面状态，接着完成剩下的步骤喔。",
+            actionTag: "computer_use",
+            attachedQuote: nil,
+            attachedImage: nil,
+            modelOverride: nil
+        )
+    }
+
     func sendComposerQuestion() {
-        let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTyped = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let manualImage = pendingImage
         let shouldAutoCapture = manualImage == nil && isAutoScreenCaptureEnabled
-        guard !typed.isEmpty || manualImage != nil || shouldAutoCapture else { return }
+        guard !rawTyped.isEmpty || manualImage != nil || shouldAutoCapture else { return }
         guard !isStreaming && !isCapturingFullScreen else { return }
+
+        // Support `/do <task>` shortcut from any mode to immediately engage AGY Computer Use.
+        var typed = rawTyped
+        var forcedActionTag: String? = nil
+        if typed.lowercased().hasPrefix("/do ") || typed.lowercased() == "/do" {
+            let stripped = String(typed.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !stripped.isEmpty else { return }
+            typed = stripped
+            forcedActionTag = "computer_use"
+            if sessionBackend != .antigravity {
+                sessionBackend = .antigravity
+                externalSessionID = nil
+            }
+        }
 
         let question = typed.isEmpty ? "请看看当前屏幕画面，帮我简要说明或回答。" : typed
         let quote = subSelection?.text
@@ -721,7 +802,7 @@ final class CardSessionCoordinator {
                 self.sendTurn(
                     displayText: question,
                     promptText: prompt,
-                    actionTag: nil,
+                    actionTag: forcedActionTag,
                     attachedQuote: quote,
                     attachedImage: captured,
                     modelOverride: nil
@@ -733,7 +814,7 @@ final class CardSessionCoordinator {
         sendTurn(
             displayText: question,
             promptText: prompt,
-            actionTag: nil,
+            actionTag: forcedActionTag,
             attachedQuote: quote,
             attachedImage: manualImage,
             modelOverride: nil
@@ -930,6 +1011,9 @@ final class CardSessionCoordinator {
         guard isStreaming else { return }
         flushBufferedDeltas()
         cancelStreamInternal()
+        activeToolActivity = nil
+        isComputerUseExecuting = false
+        livePreview.finishSessionKeepingLastFrame()
         if let id = streamingMessageID, let idx = messages.firstIndex(where: { $0.id == id }) {
             messages[idx].isStreaming = false
         }
@@ -939,12 +1023,18 @@ final class CardSessionCoordinator {
         persistCurrentSession()
     }
 
-    func startNewConversation() {
+    func startNewConversation(focusComposer: Bool = true) {
         cancelStreamInternal()
         persistCurrentSession()
         distillMemoryToAgySoulIfNeeded()
+        AntigravityWarmSessionPool.shared.invalidate(sessionKey: windowID)
         resetSessionState()
-        onRequestFocusComposer?()
+        if sessionBackend == .antigravity {
+            prewarmAntigravityIfNeeded()
+        }
+        if focusComposer {
+            onRequestFocusComposer?()
+        }
     }
 
     func restoreLatestSession() {
@@ -1015,6 +1105,9 @@ final class CardSessionCoordinator {
         streamingMessageID = targetID
         pendingContentDelta = ""
         pendingReasoningDelta = ""
+        activeToolActivity = nil
+        isComputerUseExecuting = false
+        isAwaitingManualTakeover = false
         moodFilter = CompanionMoodFilter()
         phase = .streaming
         onStreamingStateChanged?(true)
@@ -1025,6 +1118,9 @@ final class CardSessionCoordinator {
         onSpeechTurnBegan?(latestActionTag)
         // Daily translations always stay fast & pure on the OpenAI-compatible gateway.
         let effectiveBackend: ChatBackendKind = (latestActionTag == "translate") ? .openAICompatible : sessionBackend
+        if effectiveBackend == .antigravity && !isBranchWindow {
+            livePreview.startSession()
+        }
         if latestActionTag != "translate" && settingsStore.settings.companionPersonaEnabled {
             // Subtle thoughtful head-tilt while waiting for the first tokens or reasoning.
             onCompanionMood?(.curious)
@@ -1048,8 +1144,7 @@ final class CardSessionCoordinator {
         if let modelOverride {
             model = modelOverride
         } else if effectiveBackend == .antigravity {
-            let m = settingsStore.settings.antigravityModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            model = m.isEmpty ? AppSettings.defaultAntigravityModel : m
+            model = settingsStore.settings.effectiveAntigravityModel
         } else {
             model = settingsStore.settings.effectiveModel(forVision: containsImage)
         }
@@ -1057,9 +1152,10 @@ final class CardSessionCoordinator {
             model: model,
             systemPrompt: systemPrompt,
             messages: fullMessages,
-            externalSessionID: effectiveBackend == .antigravity ? externalSessionID : nil
+            externalSessionID: effectiveBackend == .antigravity ? externalSessionID : nil,
+            frontmostAppContext: effectiveBackend == .antigravity ? lastExternalAppContext : nil
         )
-        let provider = settingsStore.makeProvider(for: effectiveBackend)
+        let provider = settingsStore.makeProvider(for: effectiveBackend, sessionKey: windowID)
 
         streamTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1070,7 +1166,13 @@ final class CardSessionCoordinator {
                     case .reasoningDelta(let delta):
                         self.pendingReasoningDelta.append(contentsOf: delta)
                         self.scheduleFlush()
+                    case .toolActivity(let activity):
+                        self.applyToolActivity(activity, toMessageID: targetID)
                     case .contentDelta(let delta):
+                        if self.isComputerUseExecuting {
+                            self.isComputerUseExecuting = false
+                            self.activeToolActivity = nil
+                        }
                         let filtered = self.moodFilter.push(delta)
                         for mood in filtered.moods {
                             self.onCompanionMood?(mood)
@@ -1098,6 +1200,9 @@ final class CardSessionCoordinator {
                     self.onSpeechDelta?(tail.content, latestActionTag)
                 }
                 self.flushBufferedDeltas()
+                self.activeToolActivity = nil
+                self.isComputerUseExecuting = false
+                self.livePreview.finishSessionKeepingLastFrame()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                     self.messages[idx].isStreaming = false
                 }
@@ -1107,6 +1212,9 @@ final class CardSessionCoordinator {
                 self.onAssistantFinished?()
                 self.onSpeechTurnFinished?(latestActionTag)
                 let finalText = self.messages.first(where: { $0.id == targetID })?.displayText ?? ""
+                if effectiveBackend == .antigravity {
+                    self.isAwaitingManualTakeover = AntigravityComputerUseProfile.detectManualTakeoverCue(in: finalText)
+                }
                 self.onTurnCompleted?(TurnCompletionInfo(
                     durationSeconds: max(0, Date().timeIntervalSince(turnStartedAt)),
                     backend: effectiveBackend,
@@ -1121,6 +1229,9 @@ final class CardSessionCoordinator {
                     self.onSpeechDelta?(tail.content, latestActionTag)
                 }
                 self.flushBufferedDeltas()
+                self.activeToolActivity = nil
+                self.isComputerUseExecuting = false
+                self.livePreview.finishSessionKeepingLastFrame()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                     self.messages[idx].isStreaming = false
                 }
@@ -1139,6 +1250,9 @@ final class CardSessionCoordinator {
                 self.persistCurrentSession()
             } catch {
                 self.flushBufferedDeltas()
+                self.activeToolActivity = nil
+                self.isComputerUseExecuting = false
+                self.livePreview.finishSessionKeepingLastFrame()
                 if let idx = self.messages.firstIndex(where: { $0.id == targetID }) {
                     self.messages[idx].isStreaming = false
                     self.messages[idx].errorMessage = error.localizedDescription
@@ -1147,6 +1261,34 @@ final class CardSessionCoordinator {
                 self.streamingMessageID = nil
                 self.phase = .conversing
                 self.onStreamingStateChanged?(false)
+            }
+        }
+    }
+
+    private func applyToolActivity(_ activity: ToolActivityEvent, toMessageID targetID: UUID) {
+        if let path = activity.screenshotPath {
+            livePreview.ingestScreenshotFile(at: path)
+        }
+        if let idx = messages.firstIndex(where: { $0.id == targetID }) {
+            if let stepIdx = messages[idx].toolSteps.firstIndex(where: { $0.id == activity.id }) {
+                messages[idx].toolSteps[stepIdx] = activity
+            } else {
+                messages[idx].toolSteps.append(activity)
+            }
+        }
+
+        switch activity.state {
+        case .running:
+            activeToolActivity = activity
+            if activity.isComputerUse {
+                isComputerUseExecuting = true
+                if settingsStore.settings.companionPersonaEnabled {
+                    onCompanionMood?(.curious)
+                }
+            }
+        case .done, .error:
+            if activeToolActivity?.id == activity.id {
+                activeToolActivity = nil
             }
         }
     }
@@ -1193,6 +1335,7 @@ final class CardSessionCoordinator {
     func cancelAndCleanupForClose() {
         flushBufferedDeltas()
         cancelStreamInternal()
+        livePreview.stop()
         onStreamingStateChanged?(false)
         persistCurrentSession()
         phase = .hidden
@@ -1217,6 +1360,11 @@ final class CardSessionCoordinator {
         errorMessage = nil
         isRecognizingOCR = false
         streamingMessageID = nil
+        activeToolActivity = nil
+        isComputerUseExecuting = false
+        showLivePreviewExpanded = true
+        isAwaitingManualTakeover = false
+        livePreview.clear()
         phase = .ready
     }
 

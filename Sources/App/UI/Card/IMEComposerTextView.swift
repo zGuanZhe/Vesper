@@ -17,7 +17,7 @@ struct IMEComposerTextView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = ComposerNSScrollView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = false
@@ -101,6 +101,10 @@ struct IMEComposerTextView: NSViewRepresentable {
                     if let targetID, targetID != self.parent.focusWindowID {
                         return
                     }
+                    guard window.isVisible else { return }
+                    if !window.isKeyWindow {
+                        window.makeKeyAndOrderFront(nil)
+                    }
                     window.makeFirstResponder(textView)
                 }
             }
@@ -132,10 +136,34 @@ struct IMEComposerTextView: NSViewRepresentable {
     }
 }
 
+final class ComposerNSScrollView: NSScrollView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if let window, !window.isKeyWindow {
+            window.makeKeyAndOrderFront(nil)
+        }
+        if let doc = documentView {
+            window?.makeFirstResponder(doc)
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 final class ComposerNSTextView: NSTextView {
     var placeholderString: String = ""
     var onSubmit: (() -> Void)?
     var onBranchSubmit: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if let window, !window.isKeyWindow {
+            window.makeKeyAndOrderFront(nil)
+        }
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

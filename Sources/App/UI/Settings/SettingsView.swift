@@ -495,23 +495,45 @@ struct SettingsView: View {
                     .foregroundStyle(.tertiary)
             }
 
-            Section("Antigravity 真身直连（agy CLI）") {
+            Section("Antigravity 真身直连（agy CLI · 轻量桌面操控）") {
+                let cuStatus = settingsStore.antigravityCUStatus
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(settingsStore.isAntigravityCLIInstalled ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
+                        .fill(cuStatus.isReadyForComputerUse ? GlassTokens.primaryPurple : GlassTokens.stopPlum)
                         .frame(width: 7, height: 7)
-                    Text(
-                        settingsStore.isAntigravityCLIInstalled
-                            ? "已检测到可执行 CLI · 支持多轮 --resume 续聊"
-                            : "未找到可执行 CLI，请确认路径"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text(cuStatus.statusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !cuStatus.codexPlusInstalled {
+                        Button("下载 / 检查 Codex++") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Button("刷新操控配置") {
+                            AntigravityComputerUseProfile.ensureInstalled()
+                            AntigravityWarmSessionPool.shared.shutdownAll()
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
-                Picker("Antigravity 模型", selection: $settingsStore.settings.antigravityModel) {
-                    ForEach(AntigravityProvider.curatedModels) { model in
-                        Text(model.displayName).tag(model.id)
+                Toggle("AGY 默认启用极速桌面操控（预载 codex-plus-cu · 跳过重型插件与记忆注入）", isOn: $settingsStore.settings.antigravityUseLeanCUAgent)
+                Toggle("操控工具自动放行（高危动作仍先停下征询）", isOn: $settingsStore.settings.antigravityAutoApproveCU)
+                    .disabled(!settingsStore.settings.antigravityUseLeanCUAgent)
+
+                if settingsStore.settings.antigravityUseLeanCUAgent {
+                    Picker("极速操控模型", selection: $settingsStore.settings.antigravityCUModel) {
+                        ForEach(AntigravityProvider.curatedModels) { model in
+                            Text(model.displayName).tag(model.id)
+                        }
+                    }
+                } else {
+                    Picker("Antigravity 模型", selection: $settingsStore.settings.antigravityModel) {
+                        ForEach(AntigravityProvider.curatedModels) { model in
+                            Text(model.displayName).tag(model.id)
+                        }
                     }
                 }
 
@@ -625,9 +647,43 @@ struct SettingsView: View {
         Form {
             Section("全局快捷键") {
                 KeyboardShortcuts.Recorder("呼出聊天框 / 划词捕获：", name: .openVesper)
+                KeyboardShortcuts.Recorder("呼出 / 收起屏上画板：", name: .toggleScreenCanvas)
+                KeyboardShortcuts.Recorder("框选桌面悬浮贴图：", name: .snipToPin)
+                KeyboardShortcuts.Recorder("恢复上次关闭的贴图：", name: .restoreLastPin)
                 KeyboardShortcuts.Recorder("关闭全部对话框：", name: .dismissAllCards)
                 KeyboardShortcuts.Recorder("区域截图文字识别（OCR）：", name: .captureOCR)
                 KeyboardShortcuts.Recorder("切换自动识屏模式：", name: .captureFullScreen)
+            }
+
+            Section("屏上画板与桌面贴图") {
+                sliderRow(
+                    title: "默认画笔粗细（画板内可按 [ / ] 微调）",
+                    valueText: String(format: "%.1f pt", settingsStore.settings.canvasDefaultPenWidth),
+                    value: $settingsStore.settings.canvasDefaultPenWidth,
+                    range: 2.0...8.0,
+                    step: 0.2
+                ) { _ in }
+
+                Toggle("退出屏上画板时自动清空笔迹（阅后即焚）", isOn: $settingsStore.settings.canvasAutoClearOnExit)
+                Toggle("画板开启墨迹跟随竖直滚动（S 切换）", isOn: $settingsStore.settings.canvasFollowScrollByDefault)
+
+                HStack(spacing: 8) {
+                    TextField(
+                        "涂鸦截图保存目录（留空默认桌面）",
+                        text: $settingsStore.settings.canvasSnapshotDirectory,
+                        prompt: Text("~/Desktop")
+                    )
+                    .textFieldStyle(.roundedBorder)
+
+                    Button("打开目录") {
+                        let url = ScreenOCRService.effectiveScreenshotDirectory(
+                            customDirectory: settingsStore.settings.canvasSnapshotDirectory
+                        )
+                        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(url)
+                    }
+                    .controlSize(.small)
+                }
             }
 
             Section("外观与交互") {
@@ -663,39 +719,32 @@ struct SettingsView: View {
     private var launchAtLoginStatusRow: some View {
         switch settingsStore.launchAtLoginStatus {
         case .enabled:
-            Label("已向系统登录项注册", systemImage: "checkmark.circle.fill")
+            Label("已启用开机自启（LaunchAgent 已就绪）", systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
-        case .requiresApproval:
+        case .needsAttention(let detail):
             HStack(spacing: 8) {
-                Label("需在系统设置 → 通用 → 登录项与扩展 中允许 Vesper", systemImage: "exclamationmark.triangle.fill")
+                Label("开机自启需检查：\(detail)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
                 Spacer()
-                Button("打开设置") {
+                Button("立即修复") {
+                    settingsStore.retryLaunchAtLoginRegistration()
+                }
+                .controlSize(.small)
+                Button("系统登录项") {
                     settingsStore.openLoginItemsSettings()
                 }
                 .controlSize(.small)
             }
-        default:
+        case .disabled:
             if let error = settingsStore.launchAtLoginError {
                 HStack(spacing: 8) {
-                    Label("开机自启注册失败：\(error)", systemImage: "xmark.circle.fill")
+                    Label("开机自启设置失败：\(error)", systemImage: "xmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.red)
                     Spacer()
                     Button("重试") {
-                        settingsStore.retryLaunchAtLoginRegistration()
-                    }
-                    .controlSize(.small)
-                }
-            } else if settingsStore.settings.launchAtLogin {
-                HStack(spacing: 8) {
-                    Label("偏好已开启，但系统登录项尚未注册", systemImage: "exclamationmark.circle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Spacer()
-                    Button("立即注册") {
                         settingsStore.retryLaunchAtLoginRegistration()
                     }
                     .controlSize(.small)

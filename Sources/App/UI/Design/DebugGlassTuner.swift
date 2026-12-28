@@ -68,9 +68,9 @@ private struct DebugGlassTunerView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("一键预设").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
-                        Button("Spotlight 暗透") { tuning.applyPresetSpotlightDark() }
-                        Button("极清流水") { tuning.applyPresetUltraClear() }
+                        Button("晶透清润") { tuning.applyPresetCrystalClear() }
                         Button("原生 Regular") { tuning.applyPresetNativeRegular() }
+                        Button("Variant 15") { tuning.applyPresetAppleVariant15() }
                         Button("纯 Clear") { tuning.applyPresetPureClear() }
                     }
                     .controlSize(.small)
@@ -98,6 +98,21 @@ private struct DebugGlassTunerView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: tuning.backdropMode) { _, _ in tuning.notifyChanged() }
+
+                    HStack {
+                        Text("玻璃 Variant")
+                            .font(.caption)
+                            .frame(width: 120, alignment: .leading)
+                        Stepper(
+                            value: $tuning.glassVariant,
+                            in: -1...19
+                        ) {
+                            Text(tuning.glassVariant < 0 ? "默认(.style)" : "Variant \(tuning.glassVariant)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .onChange(of: tuning.glassVariant) { _, _ in tuning.notifyChanged() }
+                    }
 
                     if tuning.backdropMode == .clearOverMaterial {
                         Picker("底模糊材质", selection: $tuning.materialKind) {

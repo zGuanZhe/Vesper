@@ -52,7 +52,8 @@ public struct EdgeTTSProvider: TTSProviderProtocol {
         let voice = settings.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? AppSettings.defaultTTSVoice
             : settings.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ratePercent = Int(round((min(max(settings.ttsSpeechRate, 0.7), 1.4) - 1.0) * 100))
+        let effectiveRate = min(max(settings.ttsSpeechRate, 0.7), 1.4) * 0.92
+        let ratePercent = Int(round((effectiveRate - 1.0) * 100))
         let rateArg = ratePercent >= 0 ? "+\(ratePercent)%" : "\(ratePercent)%"
 
         let tmpURL = FileManager.default.temporaryDirectory
@@ -181,7 +182,7 @@ public struct SystemSayTTSProvider: TTSProviderProtocol {
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
         let voice = Self.resolveSystemVoice(preferred: settings.ttsVoice)
-        let wpm = Int(round(190.0 * min(max(settings.ttsSpeechRate, 0.7), 1.4)))
+        let wpm = Int(round(168.0 * min(max(settings.ttsSpeechRate, 0.7), 1.4)))
         let args = ["-v", voice, "-r", "\(wpm)", "-o", tmpURL.path, "--data-format=aac", cleaned]
         try await EdgeTTSProvider.runProcess(executable: "/usr/bin/say", arguments: args)
 

@@ -14,7 +14,7 @@ enum GlassTokens {
     static let minSqueezedWidth: CGFloat = 296
     static let windowGap: CGFloat = 12
 
-    static let minPanelHeight: CGFloat = 108
+    static let minPanelHeight: CGFloat = 124
     static let maxPanelHeight: CGFloat = 500
     static let headerHeight: CGFloat = 38
 

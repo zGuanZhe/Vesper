@@ -122,6 +122,153 @@ final class ScreenOCRService {
         }.value
     }
 
+    /// Captures a specific screen-coordinate rectangle (AppKit global screen coords, origin bottom-left)
+    /// compositing all visible windows inside the region — used by Screen Canvas "Ask Hiyori".
+    func captureScreenRect(_ rect: NSRect, label: String = "屏上圈画") async throws -> ImageAttachment? {
+        guard rect.width >= 16, rect.height >= 16 else { return nil }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-canvas-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        guard let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+            ?? NSScreen.screens.first?.frame.maxY else {
+            return nil
+        }
+
+        let cgX = Int(rect.origin.x.rounded())
+        let cgY = Int((primaryMaxY - rect.maxY).rounded())
+        let cgW = max(16, Int(rect.width.rounded()))
+        let cgH = max(16, Int(rect.height.rounded()))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "jpg", tempURL.path]
+
+        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            process.terminationHandler = { finished in
+                continuation.resume(returning: finished.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+
+        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
+            return nil
+        }
+
+        return await Task.detached(priority: .userInitiated) { () -> ImageAttachment? in
+            guard let rawData = try? Data(contentsOf: tempURL),
+                  let image = Self.decodeOwnedBitmap(from: rawData),
+                  let compressed = Self.compressForVision(image: image, maxLongEdge: 1600, quality: 0.85) else {
+                return nil
+            }
+            return ImageAttachment(
+                data: compressed.data,
+                mimeType: "image/jpeg",
+                pixelWidth: compressed.width,
+                pixelHeight: compressed.height,
+                label: label
+            )
+        }.value
+    }
+
+    /// Captures a lossless Retina PNG of an AppKit screen-coordinate rectangle (origin bottom-left),
+    /// compositing both underlying apps and visible canvas ink.
+    func captureLosslessPNG(rect: NSRect) async throws -> (image: NSImage, pngData: Data)? {
+        guard rect.width >= 16, rect.height >= 16 else { return nil }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-snip-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        guard let primaryMaxY = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+            ?? NSScreen.screens.first?.frame.maxY else {
+            return nil
+        }
+
+        let cgX = Int(rect.origin.x.rounded())
+        let cgY = Int((primaryMaxY - rect.maxY).rounded())
+        let cgW = max(16, Int(rect.width.rounded()))
+        let cgH = max(16, Int(rect.height.rounded()))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)", "-t", "png", tempURL.path]
+
+        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            process.terminationHandler = { finished in
+                continuation.resume(returning: finished.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+
+        guard status == 0, FileManager.default.fileExists(atPath: tempURL.path) else {
+            return nil
+        }
+
+        let pointSize = NSSize(width: CGFloat(cgW), height: CGFloat(cgH))
+        guard let data = try? Data(contentsOf: tempURL),
+              let img = NSImage(data: data) else {
+            return nil
+        }
+        img.size = pointSize
+        return (img, data)
+    }
+
+    /// Saves a lossless Retina PNG snapshot of the given screen (or rect) into the configured
+    /// directory (falling back to macOS screenshot directory / `~/Desktop`) and copies to clipboard.
+    func saveAnnotatedSnapshot(
+        rect: NSRect,
+        customDirectory: String = "",
+        filePrefix: String = "Vesper涂鸦"
+    ) async throws -> URL? {
+        guard let result = try await captureLosslessPNG(rect: rect) else { return nil }
+
+        let targetDir = Self.effectiveScreenshotDirectory(customDirectory: customDirectory)
+        try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let baseName = "\(filePrefix)_\(formatter.string(from: Date()))"
+        var destURL = targetDir.appendingPathComponent("\(baseName).png")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: destURL.path) {
+            destURL = targetDir.appendingPathComponent("\(baseName)_\(suffix).png")
+            suffix += 1
+        }
+
+        try result.pngData.write(to: destURL, options: .atomic)
+
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(result.pngData, forType: .png)
+        return destURL
+    }
+
+    static func effectiveScreenshotDirectory(customDirectory: String = "") -> URL {
+        let trimmed = customDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true)
+        }
+        if let custom = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location") {
+            let expanded = (custom as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    }
+
     nonisolated static func recognizeText(from imageData: Data) async throws -> String {
         guard let image = decodeOwnedBitmap(from: imageData) else { return "" }
         return try await recognizeText(in: image)

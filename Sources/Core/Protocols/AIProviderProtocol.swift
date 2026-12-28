@@ -21,9 +21,44 @@ public enum ChatBackendKind: String, CaseIterable, Sendable, Codable, Identifiab
     }
 }
 
+public struct ToolActivityEvent: Sendable, Codable, Equatable, Identifiable {
+    public enum State: String, Sendable, Codable, Equatable {
+        case running
+        case done
+        case error
+    }
+
+    public let id: String
+    public let toolName: String
+    public let title: String
+    public let isComputerUse: Bool
+    public let state: State
+    public let durationSeconds: Double?
+    public let screenshotPath: String?
+
+    public init(
+        id: String,
+        toolName: String,
+        title: String,
+        isComputerUse: Bool,
+        state: State,
+        durationSeconds: Double? = nil,
+        screenshotPath: String? = nil
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.title = title
+        self.isComputerUse = isComputerUse
+        self.state = state
+        self.durationSeconds = durationSeconds
+        self.screenshotPath = screenshotPath
+    }
+}
+
 public enum StreamEvent: Sendable, Equatable {
     case reasoningDelta(String)
     case contentDelta(String)
+    case toolActivity(ToolActivityEvent)
     case externalSessionID(String)
     case usage(TokenUsage)
     case finished

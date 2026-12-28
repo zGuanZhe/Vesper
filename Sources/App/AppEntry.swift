@@ -6,6 +6,15 @@ import VesperCore
 @main
 struct VesperApp {
     static func main() {
+        // Prevent duplicate overlapping instances if LaunchAgent and manual launch race.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ownPID && !$0.isTerminated }
+            if !others.isEmpty {
+                exit(0)
+            }
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -27,9 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let externalAgentBridge = ExternalAgentBridge()
     private let voiceCoordinator = CompanionVoiceCoordinator()
     private let musicRhythmService = MusicRhythmService()
+    private let pinnedSnips = PinnedSnipManager()
+    private lazy var screenCanvas = ScreenCanvasController(pinnedSnips: pinnedSnips)
     private let hotkeys = HotkeyController()
     private var deferredWhisperWorkItem: DispatchWorkItem?
     private var statusItem: NSStatusItem?
+    private var restoreLastPinMenuItem: NSMenuItem?
+    private var closeAllPinsMenuItem: NSMenuItem?
     private var companionToggleMenuItem: NSMenuItem?
     private var santaHatMenuItem: NSMenuItem?
     private var outfitMenuItems: [CompanionOutfit: NSMenuItem] = [:]
@@ -90,6 +103,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.whisperController.dismiss(animated: true)
             }
         }
+        workspace.onRequestToggleScreenCanvas = { [weak self] in
+            guard let self else { return }
+            let primary = self.workspace.primaryController
+            if primary.isVisible && !primary.coordinator.hasActiveContent && !primary.coordinator.isStreaming {
+                primary.hide()
+            }
+            self.screenCanvas.toggle()
+        }
+        workspace.onRequestSnipToPin = { [weak self] in
+            guard let self else { return }
+            let primary = self.workspace.primaryController
+            if primary.isVisible && !primary.coordinator.hasActiveContent && !primary.coordinator.isStreaming {
+                primary.hide()
+            }
+            self.screenCanvas.openDirectlyForSnip()
+        }
 
         companion.onCompanionMoved = { [weak self] headFrame in
             self?.workspace.companionDidMove(to: headFrame)
@@ -137,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.workspace.togglePrimaryFromHotkey()
         }
         hotkeys.onDismissAllCards = { [weak self] in
+            self?.screenCanvas.close()
             self?.workspace.dismissAllCards()
         }
         hotkeys.onCaptureOCR = { [weak self] in
@@ -144,6 +174,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hotkeys.onCaptureFullScreen = { [weak self] in
             self?.workspace.triggerFullScreenCapture()
+        }
+        hotkeys.onToggleScreenCanvas = { [weak self] in
+            self?.screenCanvas.toggle()
+        }
+        hotkeys.onSnipToPin = { [weak self] in
+            self?.screenCanvas.openDirectlyForSnip()
+        }
+        hotkeys.onRestoreLastPin = { [weak self] in
+            self?.screenCanvas.restoreLastClosedPin()
+        }
+        screenCanvas.onAskHiyoriWithImage = { [weak self] image in
+            self?.workspace.openPrimaryWithAnnotatedImage(image)
+        }
+        pinnedSnips.onAskHiyoriWithImage = { [weak self] image in
+            self?.workspace.openPrimaryWithAnnotatedImage(image)
+        }
+        pinnedSnips.onStateChanged = { [weak self] openCount, closedCount in
+            self?.syncPinnedSnipsMenuItems(openCount: openCount, closedCount: closedCount)
+            self?.screenCanvas.syncPinHistoryState()
+        }
+        screenCanvas.onVisibilityChanged = { [weak self] isOpen in
+            if isOpen {
+                self?.whisperController.dismiss(animated: true)
+            }
         }
         #if DEBUG
         hotkeys.onToggleDebugTuner = { [weak self] in
@@ -163,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduleStartupGreetingIfNeeded()
         ScreenOCRService.shared.warmUpIfStale()
         MoonDigestBridge.warmUpHubIfInstalled()
+        if settingsStore.settings.antigravityUseLeanCUAgent {
+            AntigravityComputerUseProfile.ensureInstalled()
+        }
     }
 
     // MARK: - Phase B Restrained Proactive Companion
@@ -369,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Vesper")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "Vesper（⌥A 呼出 · ⌥D 全关 · ⌥S 识字）"
+            button.toolTip = "Vesper（⌥A 呼出 · ⌥W 画板 · ⌥P 贴图 · ⌥D 全关）"
         }
 
         let menu = NSMenu()
@@ -377,6 +434,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openItem.keyEquivalentModifierMask = [.option]
         openItem.target = self
         menu.addItem(openItem)
+
+        let canvasItem = NSMenuItem(title: "屏上画板（随手圈画）", action: #selector(handleToggleScreenCanvas), keyEquivalent: "w")
+        canvasItem.keyEquivalentModifierMask = [.option]
+        canvasItem.target = self
+        menu.addItem(canvasItem)
+
+        let snipPinItem = NSMenuItem(title: "框选桌面悬浮贴图", action: #selector(handleSnipToPin), keyEquivalent: "p")
+        snipPinItem.keyEquivalentModifierMask = [.option]
+        snipPinItem.target = self
+        menu.addItem(snipPinItem)
+
+        let restorePinItem = NSMenuItem(title: "恢复上次关闭的桌面贴图", action: #selector(handleRestoreLastPin), keyEquivalent: "")
+        restorePinItem.target = self
+        restorePinItem.isHidden = true
+        menu.addItem(restorePinItem)
+        self.restoreLastPinMenuItem = restorePinItem
+
+        let closePinsItem = NSMenuItem(title: "关闭全部桌面贴图", action: #selector(handleCloseAllPins), keyEquivalent: "")
+        closePinsItem.target = self
+        closePinsItem.isHidden = true
+        menu.addItem(closePinsItem)
+        self.closeAllPinsMenuItem = closePinsItem
 
         let dismissAllItem = NSMenuItem(title: "关闭全部对话框", action: #selector(handleDismissAllCards), keyEquivalent: "d")
         dismissAllItem.keyEquivalentModifierMask = [.option]
@@ -444,7 +523,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleDismissAllCards() {
+        screenCanvas.close()
         workspace.dismissAllCards()
+    }
+
+    @objc private func handleToggleScreenCanvas() {
+        screenCanvas.toggle()
+    }
+
+    @objc private func handleSnipToPin() {
+        screenCanvas.openDirectlyForSnip()
+    }
+
+    @objc private func handleRestoreLastPin() {
+        screenCanvas.restoreLastClosedPin()
+    }
+
+    @objc private func handleCloseAllPins() {
+        pinnedSnips.closeAllPins()
+    }
+
+    private func syncPinnedSnipsMenuItems(openCount: Int, closedCount: Int) {
+        if let restoreItem = restoreLastPinMenuItem {
+            restoreItem.isHidden = closedCount == 0
+            restoreItem.title = closedCount > 1
+                ? "恢复上次关闭的桌面贴图（可恢复 \(closedCount) 张）"
+                : "恢复上次关闭的桌面贴图"
+        }
+        if let closeItem = closeAllPinsMenuItem {
+            closeItem.isHidden = openCount == 0
+            closeItem.title = "关闭全部桌面贴图（\(openCount) 张）"
+        }
     }
 
     @objc private func handleCaptureOCR() {
@@ -509,6 +618,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        musicRhythmService.stop()
+        externalAgentBridge.stop()
+        AntigravityWarmSessionPool.shared.shutdownAll()
+    }
+
     private func openSettingsWindow() {
         if let window = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
@@ -525,6 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onAppearanceChange: { [weak self] mode in
                 self?.workspace.updateAppearance(mode)
                 self?.whisperController.updateAppearance(mode)
+                self?.screenCanvas.updateAppearance(mode)
             },
             onCompanionVisibilityChange: { [weak self] in
                 self?.companion.syncWithSettings()

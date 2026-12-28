@@ -13,16 +13,20 @@ final class CardPanelController {
     private var squeezedWidthOverride: CGFloat?
     private var growsUpwardAnchor: Bool = false
     private var isCompanionDocked: Bool = false
+    private var isDismissing: Bool = false
     private var hideGeneration: UInt64 = 0
     private var selectionProbeTask: Task<Void, Never>?
     private nonisolated(unsafe) var reduceTransparencyObserver: NSObjectProtocol?
     private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var resignKeyWindowObserver: NSObjectProtocol?
 
     var onOpenSettings: (() -> Void)?
     var onDidBecomeKey: (() -> Void)?
     var onDidHide: (() -> Void)?
     var onWidthModeChanged: (() -> Void)?
     var onRequestCaptureFullScreen: (() -> Void)?
+    var onRequestToggleScreenCanvas: (() -> Void)?
+    var onRequestSnipToPin: (() -> Void)?
 
     init(coordinator: CardSessionCoordinator, isBranch: Bool = false) {
         self.coordinator = coordinator
@@ -43,6 +47,12 @@ final class CardPanelController {
         coordinator.onRequestCaptureFullScreen = { [weak self] in
             self?.onRequestCaptureFullScreen?()
         }
+        coordinator.onRequestToggleScreenCanvas = { [weak self] in
+            self?.onRequestToggleScreenCanvas?()
+        }
+        coordinator.onRequestSnipToPin = { [weak self] in
+            self?.onRequestSnipToPin?()
+        }
 
         reduceTransparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -62,10 +72,14 @@ final class CardPanelController {
         if let keyWindowObserver {
             NotificationCenter.default.removeObserver(keyWindowObserver)
         }
+        if let resignKeyWindowObserver {
+            NotificationCenter.default.removeObserver(resignKeyWindowObserver)
+        }
     }
 
     var isVisible: Bool {
-        panel?.isVisible ?? false
+        guard let panel else { return false }
+        return panel.isVisible && !isDismissing
     }
 
     var isKeyWindow: Bool {
@@ -175,7 +189,7 @@ final class CardPanelController {
         preferredCompanionFrame: NSRect? = nil,
         initialContext: CapturedContext? = nil
     ) {
-        if let panel, panel.isVisible {
+        if let panel, panel.isVisible, !isDismissing {
             if initialContext == nil && !coordinator.hasActiveContent && !coordinator.isStreaming {
                 if panel.isKeyWindow {
                     hide()
@@ -184,6 +198,7 @@ final class CardPanelController {
                         repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
                     }
                     panel.makeKeyAndOrderFront(nil)
+                    panel.setFocusedAppearance(true, animated: true)
                     focusComposer()
                 }
                 return
@@ -195,16 +210,18 @@ final class CardPanelController {
             if let preferredCompanionFrame {
                 repositionAbove(companionFrame: preferredCompanionFrame, animated: true)
                 panel.makeKeyAndOrderFront(nil)
+                panel.setFocusedAppearance(true, animated: true)
                 focusComposer()
             } else {
                 panel.makeKeyAndOrderFront(nil)
+                panel.setFocusedAppearance(true, animated: true)
                 focusComposer()
                 resizePanelToFit(height: lastDesiredHeight, animated: true)
             }
             return
         }
 
-        coordinator.startNewConversation()
+        coordinator.startNewConversation(focusComposer: false)
         if let initialContext {
             coordinator.receiveExternalSelection(initialContext)
         }
@@ -314,11 +331,15 @@ final class CardPanelController {
     }
 
     func hide() {
-        guard let panel, panel.isVisible else {
-            onDidHide?()
+        guard let panel, panel.isVisible, !isDismissing else {
+            if panel?.isVisible != true {
+                onDidHide?()
+            }
             return
         }
         selectionProbeTask?.cancel()
+        isDismissing = true
+        let wasCompanionDocked = isCompanionDocked
         growsUpwardAnchor = false
         isCompanionDocked = false
         if isBranch {
@@ -327,30 +348,29 @@ final class CardPanelController {
             coordinator.markHidden()
         }
 
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let currentFrame = panel.frame
-        let targetFrame = NSRect(
-            x: currentFrame.origin.x,
-            y: reduceMotion ? currentFrame.origin.y : currentFrame.origin.y + 6,
-            width: currentFrame.width,
-            height: currentFrame.height
-        )
+        coordinator.isWindowFocused = false
+        coordinator.isContentRevealed = false
         hideGeneration &+= 1
         let expectedGen = hideGeneration
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = reduceMotion ? 0.06 : 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-            panel.animator().setFrame(targetFrame, display: true)
-        }, completionHandler: { [weak self, weak panel] in
-            MainActor.assumeIsolated {
-                guard let self, self.hideGeneration == expectedGen else { return }
-                panel?.orderOut(nil)
-                panel?.alphaValue = 1
-                self.onDidHide?()
-            }
-        })
+        let origin: LiquidUnfoldOrigin
+        if isBranch {
+            origin = .fromLeftEdge
+        } else if wasCompanionDocked {
+            origin = .aboveCompanion
+        } else {
+            origin = .fromCenter
+        }
+
+        panel.startLiquidDismiss(origin: origin) { [weak self, weak panel] in
+            guard let self, self.hideGeneration == expectedGen else { return }
+            self.isDismissing = false
+            panel?.orderOut(nil)
+            panel?.alphaValue = 1
+            panel?.resetLiquidSurfaceForReuse()
+            self.coordinator.isContentRevealed = false
+            self.onDidHide?()
+        }
     }
 
     func triggerOCRCapture(
@@ -413,8 +433,16 @@ final class CardPanelController {
     }
 
     func focusComposer() {
-        panel?.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .vesperFocusComposer, object: coordinator.windowID)
+        guard let panel, panel.isVisible, !isDismissing else { return }
+        panel.makeKeyAndOrderFront(nil)
+        let targetID = coordinator.windowID
+        NotificationCenter.default.post(name: .vesperFocusComposer, object: targetID)
+        // Also retry once on the next runloop turn in case a newly created panel hasn't mounted IMEComposerTextView yet.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible, !self.isDismissing else { return }
+            panel.makeKeyAndOrderFront(nil)
+            NotificationCenter.default.post(name: .vesperFocusComposer, object: targetID)
+        }
     }
 
     // MARK: - Private
@@ -425,27 +453,52 @@ final class CardPanelController {
         size: CGSize,
         focusComposer shouldFocus: Bool
     ) {
+        let wasHiddenOrDismissing = !panel.isVisible || isDismissing
         hideGeneration &+= 1
-        if !panel.isVisible {
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            let startFrame = NSRect(
-                x: isBranch && !reduceMotion ? origin.x - 10 : origin.x,
-                y: reduceMotion ? origin.y : (isBranch ? origin.y : origin.y + 8),
-                width: size.width,
-                height: size.height
-            )
-            panel.setFrame(startFrame, display: false)
-            panel.alphaValue = 0
-            panel.makeKeyAndOrderFront(nil)
+        isDismissing = false
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = reduceMotion ? 0.08 : 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(NSRect(origin: origin, size: size), display: true)
+        if wasHiddenOrDismissing {
+            panel.cancelLiquidAnimation()
+            let targetFrame = NSRect(origin: origin, size: size)
+            panel.setFrame(targetFrame, display: false)
+            coordinator.isWindowFocused = shouldFocus
+            panel.setFocusedAppearance(shouldFocus, animated: false)
+
+            let unfoldOrigin: LiquidUnfoldOrigin
+            if isBranch {
+                unfoldOrigin = .fromLeftEdge
+            } else if isCompanionDocked {
+                unfoldOrigin = .aboveCompanion
+            } else {
+                unfoldOrigin = .fromCenter
+            }
+
+            coordinator.isContentRevealed = reduceMotion
+            // Stage the seed droplet geometry BEFORE ordering on screen so AppKit never flashes a
+            // full-size frame, order on screen at alpha 0 to clear any deferred closed-window
+            // layout in NSGlassEffectView, then kick off the two-stage liquid flow (up -> right).
+            panel.alphaValue = 0
+            if !reduceMotion {
+                panel.prepareForLiquidUnfold(origin: unfoldOrigin)
+            }
+            panel.makeKeyAndOrderFront(nil)
+            panel.startLiquidUnfold(origin: unfoldOrigin)
+
+            if !reduceMotion {
+                let revealGen = hideGeneration
+                // Begin washing content left-to-right right as Stage 1 (upward rise) crests into
+                // Stage 2 (rightward flow) so the rising glass filament stays pure liquid refraction.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.hideGeneration == revealGen else { return }
+                    self.coordinator.isContentRevealed = true
+                }
             }
         } else {
+            panel.cancelLiquidAnimation()
             panel.makeKeyAndOrderFront(nil)
+            panel.setFocusedAppearance(true, animated: true)
+            coordinator.isContentRevealed = true
             resizePanelToFit(height: size.height, animated: true)
         }
 
@@ -524,9 +577,22 @@ final class CardPanelController {
             forName: NSWindow.didBecomeKeyNotification,
             object: newPanel,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak newPanel] _ in
             MainActor.assumeIsolated {
+                self?.coordinator.isWindowFocused = true
+                newPanel?.setFocusedAppearance(true, animated: true)
                 self?.onDidBecomeKey?()
+            }
+        }
+
+        resignKeyWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: newPanel,
+            queue: .main
+        ) { [weak self, weak newPanel] _ in
+            MainActor.assumeIsolated {
+                self?.coordinator.isWindowFocused = false
+                newPanel?.setFocusedAppearance(false, animated: true)
             }
         }
 

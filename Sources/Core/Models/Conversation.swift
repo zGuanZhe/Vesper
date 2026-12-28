@@ -32,6 +32,7 @@ public struct ConversationMessage: Sendable, Identifiable, Codable, Equatable {
     public var displayText: String
     public var parts: [ContentPart]
     public var reasoning: String
+    public var toolSteps: [ToolActivityEvent]
     public var actionTag: String?
     public var attachedQuote: String?
     public var usage: TokenUsage?
@@ -45,6 +46,7 @@ public struct ConversationMessage: Sendable, Identifiable, Codable, Equatable {
         displayText: String,
         parts: [ContentPart]? = nil,
         reasoning: String = "",
+        toolSteps: [ToolActivityEvent] = [],
         actionTag: String? = nil,
         attachedQuote: String? = nil,
         usage: TokenUsage? = nil,
@@ -57,6 +59,7 @@ public struct ConversationMessage: Sendable, Identifiable, Codable, Equatable {
         self.displayText = displayText
         self.parts = parts ?? [.text(displayText)]
         self.reasoning = reasoning
+        self.toolSteps = toolSteps
         self.actionTag = actionTag
         self.attachedQuote = attachedQuote
         self.usage = usage
@@ -65,8 +68,28 @@ public struct ConversationMessage: Sendable, Identifiable, Codable, Equatable {
         self.createdAt = createdAt
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.role = try c.decode(MessageRole.self, forKey: .role)
+        self.displayText = try c.decode(String.self, forKey: .displayText)
+        self.parts = try c.decodeIfPresent([ContentPart].self, forKey: .parts) ?? [.text(displayText)]
+        self.reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
+        self.toolSteps = try c.decodeIfPresent([ToolActivityEvent].self, forKey: .toolSteps) ?? []
+        self.actionTag = try c.decodeIfPresent(String.self, forKey: .actionTag)
+        self.attachedQuote = try c.decodeIfPresent(String.self, forKey: .attachedQuote)
+        self.usage = try c.decodeIfPresent(TokenUsage.self, forKey: .usage)
+        self.isStreaming = try c.decodeIfPresent(Bool.self, forKey: .isStreaming) ?? false
+        self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+
     public var hasReasoning: Bool {
         !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var hasToolSteps: Bool {
+        !toolSteps.isEmpty
     }
 }
 
@@ -76,19 +99,22 @@ public struct ChatRequest: Sendable, Equatable {
     public let messages: [ConversationMessage]
     public let temperature: Double?
     public let externalSessionID: String?
+    public let frontmostAppContext: String?
 
     public init(
         model: String,
         systemPrompt: String,
         messages: [ConversationMessage],
         temperature: Double? = nil,
-        externalSessionID: String? = nil
+        externalSessionID: String? = nil,
+        frontmostAppContext: String? = nil
     ) {
         self.model = model
         self.systemPrompt = systemPrompt
         self.messages = messages
         self.temperature = temperature
         self.externalSessionID = externalSessionID
+        self.frontmostAppContext = frontmostAppContext
     }
 }
 

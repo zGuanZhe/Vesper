@@ -188,11 +188,30 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let verticalOffsetRatio = 0.14;
         let headFollowStrength = 0.65;
         let isStreaming = false;
-        let speechEnergy = 0;
-        let speechPhase = 0;
+        let speechQueue = [];
+        let curViseme = null;
+        let curVisemeElapsed = 0;
+        let curVisemeDuration = 0.28;
+        let smoothMouthOpen = 0;
+        let smoothJawOpen = 0;
+        let smoothSpeechForm = 0;
+        let smoothSpeechFunnel = 0;
+        let smoothSpeechPucker = 0;
         let audioMouthOpenY = 0;
         let audioMouthFormDelta = 0;
         let audioLipSyncUntil = 0;
+
+        // Calibrated VBridger A/I/U/E/O viseme targets verified against hiyori.moc3 vertex displacements
+        // (ParamMouthOpenY + JawOpen + ParamMouthForm + mouthFunnel3 + mouthPucker).
+        const visemeProfiles = {
+          a: { open: 0.48, jaw: 0.28, form:  0.14, funnel: 0.06, pucker: -0.06, dur: 0.29 },
+          e: { open: 0.34, jaw: 0.16, form:  0.24, funnel: 0.00, pucker: -0.14, dur: 0.28 },
+          i: { open: 0.21, jaw: 0.08, form:  0.34, funnel: 0.00, pucker: -0.22, dur: 0.26 },
+          o: { open: 0.38, jaw: 0.20, form: -0.32, funnel: 0.46, pucker:  0.24, dur: 0.30 },
+          u: { open: 0.21, jaw: 0.08, form: -0.38, funnel: 0.34, pucker:  0.48, dur: 0.28 },
+          p: { open: 0.00, jaw: 0.00, form:  0.00, funnel: 0.00, pucker:  0.00, dur: 0.19 },
+          P: { open: 0.00, jaw: 0.00, form:  0.00, funnel: 0.00, pucker:  0.00, dur: 0.34 }
+        };
         let breathPhase = 0;
         let idlePhase = 0;
         let idleSeconds = 0;
@@ -229,12 +248,18 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         let lastAppliedAngleZ = 0;
         let prevAppliedAngleZ = 0;
 
-        // 60fps phase-locked rich musical performance (full-body bounce, multi-bar choreography,
-        // eyes-closed chorus savoring, soft humming lip shapes, and floating luminous music notes).
+        // 60fps phase-locked tempo-adaptive musical performance (adapts sway cadence, nod sharpness,
+        // full-body bounce, eyes-closed savoring, humming, and note pacing across slow/mid/upbeat tracks).
         let musicTargetEnergy = 0;
         let musicEnergySmooth = 0;
-        let musicTargetBPM = 96;
-        let musicBpmSmooth = 96;
+        let musicTargetBPM = 88;
+        let musicBpmSmooth = 88;
+        let musicTargetTempoNorm = 0.35;
+        let musicTempoNormSmooth = 0.35;
+        let musicTargetPunch = 0.40;
+        let musicPunchSmooth = 0.40;
+        let musicBeatImpulse = 0;
+        let musicHalfTimeMode = false;
         let musicActive = false;
         let musicActiveMix = 0;
         let musicStrength = 1.0;
@@ -421,26 +446,28 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           txt.y = startY;
           txt.alpha = 0;
           musicNotesLayer.addChild(txt);
+          const noteTempo = musicTempoNormSmooth;
           activeMusicNotes.push({
             sprite: txt,
             startX,
             startY,
             age: 0,
-            life: 2.1 + Math.random() * 0.7,
-            driftX: side * (7 + Math.random() * 8),
-            swayAmp: 4.5 + Math.random() * 3.5,
+            life: (2.75 - noteTempo * 0.95) + Math.random() * 0.55,
+            driftX: side * (6.5 + noteTempo * 4.5 + Math.random() * 6),
+            swayAmp: 3.8 + (1.0 - noteTempo) * 2.4 + Math.random() * 2.5,
             swayPhase: Math.random() * Math.PI * 2,
-            rise: 36 + Math.random() * 16,
+            rise: 34 + noteTempo * 12 + Math.random() * 14,
             tiltDir: side
           });
         }
 
         function updateMusicNotes(dt) {
           const now = performance.now();
-          if (musicActiveMix > 0.35 && musicGrooveLevel > 0.18 && now >= nextMusicNoteAt && activeMusicNotes.length < 4) {
+          const maxNotes = musicTempoNormSmooth > 0.65 ? 5 : 4;
+          if (musicActiveMix > 0.35 && musicGrooveLevel > 0.18 && now >= nextMusicNoteAt && activeMusicNotes.length < maxNotes) {
             spawnMusicNote();
-            const intervalMs = clamp(1550 - musicEnergySmooth * 450, 950, 1650);
-            nextMusicNoteAt = now + intervalMs + Math.random() * 380;
+            const intervalMs = clamp(2150 - musicTempoNormSmooth * 1050 - musicEnergySmooth * 260, 720, 2250);
+            nextMusicNoteAt = now + intervalMs + Math.random() * (220 + (1.0 - musicTempoNormSmooth) * 260);
           }
 
           for (let i = activeMusicNotes.length - 1; i >= 0; i--) {
@@ -706,8 +733,9 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           headCurX += (gazeTargetX - headCurX) * headLerp;
           headCurY += (gazeTargetY - headCurY) * headLerp;
 
-          // Silky 60fps 4-bar full-body musical listening performance (drives real hiyori.moc3
-          // PositionX/PositionY/ShoulderYy/ArmOpen/eyebrows/eyes-closed savoring/gentle humming).
+          // Tempo-adaptive 60fps full-body musical listening performance:
+          // Smoothly shifts choreography between dreamy slow ballads (~54-84 BPM),
+          // relaxed mid-tempo pop/R&B (~84-120 BPM), and crisp upbeat rock/anime/EDM (~120-176 BPM).
           const liveAudioActive = now < audioLipSyncUntil;
           const allowMusicGroove = musicActive
             && !isStreaming
@@ -716,13 +744,31 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             && activeMood !== "tears"
             && activeMood !== "shadow";
           const mixTarget = allowMusicGroove ? 1.0 : 0.0;
-          musicActiveMix += (mixTarget - musicActiveMix) * (1 - Math.exp(-dt * (allowMusicGroove ? 2.4 : 3.4)));
-          musicEnergySmooth += ((allowMusicGroove ? musicTargetEnergy : 0.0) - musicEnergySmooth) * (1 - Math.exp(-dt * 3.2));
-          musicBpmSmooth += (musicTargetBPM - musicBpmSmooth) * (1 - Math.exp(-dt * 2.4));
+          musicActiveMix += (mixTarget - musicActiveMix) * (1 - Math.exp(-dt * (allowMusicGroove ? 2.6 : 3.4)));
+          musicEnergySmooth += ((allowMusicGroove ? musicTargetEnergy : 0.0) - musicEnergySmooth) * (1 - Math.exp(-dt * 3.4));
+          const bpmFollowRate = Math.abs(musicTargetBPM - musicBpmSmooth) > 10 ? 4.4 : 2.6;
+          musicBpmSmooth += (musicTargetBPM - musicBpmSmooth) * (1 - Math.exp(-dt * bpmFollowRate));
+          musicTempoNormSmooth += (musicTargetTempoNorm - musicTempoNormSmooth) * (1 - Math.exp(-dt * 2.8));
+          musicPunchSmooth += (musicTargetPunch - musicPunchSmooth) * (1 - Math.exp(-dt * 3.0));
+
+          // Hysteresis prevents glitchy oscillations around hyper-fast (>160 BPM) tracks:
+          // 54..158 BPM drives 1:1 true tempo (>2.5x speed contrast), while >160 BPM uses a heavy half-time
+          // head groove + crisp double-time shoulder/eyebrow spark so her neck never vibrates unnaturally.
+          if (!musicHalfTimeMode && musicBpmSmooth > 160) {
+            musicHalfTimeMode = true;
+          } else if (musicHalfTimeMode && musicBpmSmooth < 142) {
+            musicHalfTimeMode = false;
+          }
+          const effectiveBeatBPM = musicHalfTimeMode ? (musicBpmSmooth * 0.5) : musicBpmSmooth;
+          const doubleTimeSpark = musicHalfTimeMode ? clamp((musicBpmSmooth - 144) / 26.0, 0.0, 1.0) : 0.0;
+
+          // Smooth attack-decay organic accent on real drum hits (subtle on ballads, punchy on fast drums).
+          musicBeatImpulse *= Math.exp(-dt * (7.2 + musicTempoNormSmooth * 6.5));
+          if (musicBeatImpulse < 0.004) musicBeatImpulse = 0;
 
           if (musicActiveMix > 0.005) {
-            const omega = (Math.PI * 2) * (musicBpmSmooth / 60.0);
-            const corrStep = musicPhaseCorrection * (1 - Math.exp(-dt * 4.5));
+            const omega = (Math.PI * 2) * (effectiveBeatBPM / 60.0);
+            const corrStep = musicPhaseCorrection * (1 - Math.exp(-dt * 5.2));
             musicPhaseCorrection -= corrStep;
             musicPhase += dt * omega + corrStep;
             if (musicPhase > Math.PI * 256) {
@@ -730,50 +776,81 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
             }
           }
 
-          const groove = musicActiveMix * musicStrength * (0.50 + 0.50 * musicEnergySmooth);
+          const tn = musicTempoNormSmooth;
+          const slowW = clamp(1.0 - tn * 2.0, 0.0, 1.0);
+          const fastW = clamp((tn - 0.5) * 2.0, 0.0, 1.0);
+          const midW = Math.max(0.0, 1.0 - slowW - fastW);
+
+          const groove = musicActiveMix * musicStrength * (0.48 + 0.52 * musicEnergySmooth);
           musicGrooveLevel = groove;
 
-          // 16-beat (4-bar) musical phrasing:
-          // Beats 0..8: playful rhythmic groove + glancing eyes + eyebrow bounce
-          // Beats 8..12: warm eyes-closed chorus savoring (head lifted gently, happy crescent eyes, soft blush)
-          // Beats 12..16: bright-eyed soft humming along (cute subtle melodic mouth shapes)
+          // 16-beat (4-bar) musical phrasing adapted by rhythm style:
+          // - Slow ballad: longer warm eyes-closed swaying (beats 6..13), gentle dreamy breathing
+          // - Mid pop: balanced 4-bar groove -> Bar 3 savoring -> Bar 4 soft humming
+          // - Upbeat fast: bright awake energetic groove with brief smiling eye-squint & lively humming
           const cycleBeat = ((musicPhase / (Math.PI * 2)) % 16 + 16) % 16;
+          const savorStart = 6.0 * slowW + 8.0 * midW + 9.6 * fastW;
+          const savorEnd = 13.0 * slowW + 12.0 * midW + 12.2 * fastW;
+          const savorGain = 1.0 * slowW + 0.92 * midW + 0.45 * fastW;
           let targetSavor = 0;
-          if (cycleBeat >= 8.0 && cycleBeat <= 12.0 && musicEnergySmooth >= 0.25 && activeMood === "gentle") {
-            targetSavor = Math.sin(((cycleBeat - 8.0) / 4.0) * Math.PI) * musicActiveMix;
+          if (cycleBeat >= savorStart && cycleBeat <= savorEnd && musicEnergySmooth >= 0.22 && activeMood === "gentle") {
+            const span = Math.max(1.5, savorEnd - savorStart);
+            targetSavor = Math.sin(((cycleBeat - savorStart) / span) * Math.PI) * musicActiveMix * savorGain;
           }
           let targetHum = 0;
           if (cycleBeat >= 12.0 && cycleBeat <= 15.8 && activeMood === "gentle") {
-            targetHum = Math.sin(((cycleBeat - 12.0) / 3.8) * Math.PI) * musicActiveMix;
+            targetHum = Math.sin(((cycleBeat - 12.0) / 3.8) * Math.PI) * musicActiveMix * (0.65 * slowW + 1.0 * midW + 0.95 * fastW);
           }
           mSavorMix += (targetSavor - mSavorMix) * (1 - Math.exp(-dt * 4.0));
           mHumMix += (targetHum - mHumMix) * (1 - Math.exp(-dt * 5.0));
 
-          // 1. Full-body vertical rhythm bounce (PositionY) + horizontal torso groove (PositionX)
-          // feeding PhysicsSetting2/6/7/8/11/36/37/39 -> shoulders, sleeves, arms, and long hair all move together!
-          const beatDip = Math.pow((1.0 - Math.cos(musicPhase - 0.15)) * 0.5, 1.35);
-          const halfSway = Math.sin(musicPhase * 0.5);
-          const quarterSway = Math.sin(musicPhase * 0.25);
+          // 1. Beat-aligned full-body groove & natural 4-beat bar sway:
+          // `musicPhase = 0 (mod 2π)` is locked to confirmed beats, so `(1 + cos(phase - lag)) * 0.5`
+          // peaks RIGHT ON THE BEAT (not 180° inverted on the off-beat), and `cos(phase * 0.25)`
+          // lands left/right sway cleanly on Beats 1 & 3 (3.7s slow ballad -> 2.5s mid pop -> 1.7s upbeat)
+          // without frantic left-right whipping.
+          const beatExp = 1.10 * slowW + 1.65 * midW + 2.35 * fastW;
+          const beatDip = Math.pow((1.0 + Math.cos(musicPhase - 0.18)) * 0.5, beatExp);
+          const barSway = Math.cos(musicPhase * 0.25 - 0.22);
+          const phraseDrift = Math.sin(musicPhase * 0.125);
+          const impulseAccent = musicBeatImpulse * (0.20 * slowW + 0.65 * midW + 1.05 * fastW);
 
-          const targetPosY = (0.14 - beatDip * 0.42) * groove;
-          const targetPosX = (halfSway * 0.26 + quarterSway * 0.10) * groove;
-          const targetShoulderY = (0.10 - beatDip * 0.28 + halfSway * 0.12) * groove;
-          const targetArm = (0.14 + Math.abs(halfSway) * 0.16) * groove;
+          const posYBase = 0.05 * slowW + 0.12 * midW + 0.16 * fastW;
+          const posYDip = 0.11 * slowW + 0.34 * midW + 0.48 * fastW;
+          const targetPosY = (posYBase - beatDip * posYDip - impulseAccent * 0.09) * groove;
 
-          // 2. Layered figure-8 head choreography + slower dreamy lean during chorus savoring
-          const savorTiltBoost = 1.0 + 0.25 * mSavorMix;
-          const targetMusicTilt = (halfSway * 5.4 * savorTiltBoost + Math.sin(musicPhase * 0.25) * 1.4) * groove;
-          const nodDip = Math.pow((1.0 - Math.cos(musicPhase - 0.30)) * 0.5, 1.35);
-          const targetMusicPitch = (0.9 - nodDip * 4.2 + mSavorMix * 3.6) * groove;
-          const targetMusicYaw = (Math.sin(musicPhase * 0.5 + 0.40) * 5.8 + quarterSway * 2.4) * groove;
+          const posXAmp = 0.28 * slowW + 0.23 * midW + 0.18 * fastW;
+          const targetPosX = (barSway * posXAmp + phraseDrift * (0.10 * slowW + 0.06 * midW)) * groove;
 
-          // 3. Playful eyebrow bounce on upbeat accents + soft dreamy gaze drift
-          const upbeatAccent = Math.pow(Math.max(0, -Math.cos(musicPhase)), 2.0);
-          const targetBrow = (0.12 + upbeatAccent * 0.22 + mSavorMix * 0.18) * groove;
-          const targetMusicEyeX = Math.sin(musicPhase * 0.5 + 0.65) * 0.34 * groove * (1.0 - mSavorMix * 0.6);
-          const targetMusicEyeY = (Math.cos(musicPhase * 0.5) * 0.16 + 0.12 * mSavorMix) * groove;
+          const shoulderDip = 0.09 * slowW + 0.24 * midW + 0.35 * fastW;
+          const doubleTimeLift = doubleTimeSpark * Math.sin(musicPhase * 2.0) * 0.06;
+          const targetShoulderY = (0.06 - beatDip * shoulderDip - impulseAccent * 0.07 + barSway * 0.12 + doubleTimeLift) * groove;
+          const targetArm = (0.08 * slowW + 0.14 * midW + 0.19 * fastW + Math.abs(barSway) * (0.10 + 0.06 * fastW)) * groove;
 
-          const musicOutLerp = 1 - Math.exp(-dt * 10.5);
+          // 2. Tempo-differentiated head choreography:
+          // - Slow ballad (60-80 BPM): unhurried 3.5-4s wide pendulum tilt + barely-there soft breath nod
+          // - Mid pop (85-115 BPM): relaxed 2.2-2.8s bar sway + warm on-beat nod
+          // - Upbeat (120-160 BPM): crisp on-beat nod & body bounce + brisk 1.6-1.9s bar sway (no frantic double-shake)
+          const savorTiltBoost = 1.0 + 0.20 * mSavorMix;
+          const tiltAmp = (6.6 * slowW + 4.9 * midW + 4.1 * fastW) * savorTiltBoost;
+          const targetMusicTilt = (barSway * tiltAmp + phraseDrift * (1.4 * slowW + 0.8 * midW)) * groove;
+
+          const nodDip = Math.pow((1.0 + Math.cos(musicPhase - 0.24)) * 0.5, beatExp);
+          const nodAmp = 1.25 * slowW + 3.95 * midW + 5.45 * fastW;
+          const pitchLift = 1.6 * slowW + 1.0 * midW + 0.8 * fastW;
+          const targetMusicPitch = (pitchLift - nodDip * nodAmp - impulseAccent * 1.45 + mSavorMix * 3.2) * groove;
+
+          const yawAmp = 6.2 * slowW + 5.0 * midW + 4.0 * fastW;
+          const targetMusicYaw = (Math.cos(musicPhase * 0.25 - 0.50) * yawAmp + phraseDrift * (1.8 * slowW + 1.0 * midW)) * groove;
+
+          // 3. Playful eyebrow accent on beats + dreamy gaze drift
+          const upbeatAccent = Math.pow((1.0 - Math.cos(musicPhase - 0.20)) * 0.5, 1.8 + 0.8 * fastW);
+          const targetBrow = (0.08 + upbeatAccent * (0.10 * slowW + 0.20 * midW + 0.28 * fastW) + impulseAccent * 0.09 + mSavorMix * 0.15) * groove;
+          const targetMusicEyeX = Math.cos(musicPhase * 0.25 - 0.35) * (0.32 * slowW + 0.26 * midW + 0.20 * fastW) * groove * (1.0 - mSavorMix * 0.6);
+          const targetMusicEyeY = (Math.sin(musicPhase * 0.25) * 0.12 + 0.12 * mSavorMix) * groove;
+
+          // Tempo-adaptive output smoothing: velvety slow ballads (6.8/s) vs crisp responsive fast beats (18.5/s).
+          const musicOutLerp = 1 - Math.exp(-dt * (6.8 + tn * 11.7));
           mTilt += (targetMusicTilt - mTilt) * musicOutLerp;
           mPitch += (targetMusicPitch - mPitch) * musicOutLerp;
           mYaw += (targetMusicYaw - mYaw) * musicOutLerp;
@@ -819,18 +896,81 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           const musicBreath = (Math.sin(musicPhase * 0.5 - 0.4) + 1) * 0.5;
           setParamSafe(core, "ParamBreath", clamp(baseBreath * (1.0 - 0.45 * musicActiveMix) + musicBreath * (0.55 * musicActiveMix), 0.0, 1.0), 1.0);
 
+          // Compute calm, natural VBridger lip-sync across 5 coordinated mouth parameters:
+          // Real-time TTS audio lip-sync > paced A/I/U/E/O text viseme queue > soft humming > mood rest.
+          let targetMouthOpen = moodCur.mouthOpen;
+          let targetJawOpen = moodCur.mouthOpen * 0.36;
+          let targetSpeechForm = 0;
+          let targetSpeechFunnel = 0;
+          let targetSpeechPucker = 0;
+
+          if (liveAudioActive) {
+            const ao = clamp(audioMouthOpenY, 0.0, 0.62);
+            const af = clamp(audioMouthFormDelta, -0.35, 0.35);
+            targetMouthOpen = ao;
+            targetJawOpen = ao * 0.48;
+            targetSpeechForm = af * 0.95;
+            if (af < -0.02) {
+              const round = clamp(-af / 0.28, 0.0, 1.0) * Math.min(1.0, ao * 2.2);
+              targetSpeechFunnel = round * 0.42;
+              targetSpeechPucker = round * 0.34;
+            } else {
+              targetSpeechPucker = -clamp(af / 0.30, 0.0, 1.0) * 0.18 * Math.min(1.0, ao * 2.2);
+            }
+          } else {
+            // Advance paced syllable queue (~3.4 syllables/sec, closing cleanly on commas & periods,
+            // staying calmly closed during silent <think> reasoning before reply words arrive).
+            if (curViseme) {
+              curVisemeElapsed += dt;
+              if (curVisemeElapsed >= curVisemeDuration) {
+                curViseme = null;
+                curVisemeElapsed = 0;
+              }
+            }
+            if (!curViseme && speechQueue.length > 0) {
+              const nextCode = speechQueue.shift();
+              curViseme = visemeProfiles[nextCode] || visemeProfiles.e;
+              curVisemeElapsed = 0;
+              curVisemeDuration = curViseme.dur * (0.94 + Math.random() * 0.12);
+            }
+
+            if (curViseme) {
+              const tNorm = clamp(curVisemeElapsed / Math.max(0.08, curVisemeDuration), 0.0, 1.0);
+              // Soft bell-shaped syllable open->hold->close envelope so lips actually close between syllables.
+              const env = Math.pow(Math.sin(tNorm * Math.PI), 0.78);
+              targetMouthOpen = curViseme.open * env;
+              targetJawOpen = curViseme.jaw * env;
+              targetSpeechForm = curViseme.form * env;
+              targetSpeechFunnel = curViseme.funnel * env;
+              targetSpeechPucker = curViseme.pucker * env;
+            } else if (mHumMix > 0.03) {
+              const humSyllable = 0.05 + 0.16 * Math.pow((Math.sin(musicPhase * 1.0 + 0.5) + 1) * 0.5, 1.4);
+              targetMouthOpen = clamp(moodCur.mouthOpen + humSyllable * mHumMix, 0.0, 0.28);
+              targetJawOpen = targetMouthOpen * 0.32;
+            }
+          }
+
+          const mouthRate = liveAudioActive ? 16.0 : (targetMouthOpen > smoothMouthOpen ? 14.5 : 12.0);
+          const mouthAlpha = 1 - Math.exp(-dt * mouthRate);
+          smoothMouthOpen += (targetMouthOpen - smoothMouthOpen) * mouthAlpha;
+          smoothJawOpen += (targetJawOpen - smoothJawOpen) * mouthAlpha;
+          smoothSpeechForm += (targetSpeechForm - smoothSpeechForm) * mouthAlpha;
+          smoothSpeechFunnel += (targetSpeechFunnel - smoothSpeechFunnel) * mouthAlpha;
+          smoothSpeechPucker += (targetSpeechPucker - smoothSpeechPucker) * mouthAlpha;
+
           // Smile baseline, soft humming lip shapes (Bar 4), & VBridger facial contours.
           const smileBreath = Math.sin(breathPhase * 0.5) * 0.025;
-          const vowelFormMod = liveAudioActive ? audioMouthFormDelta : 0;
           const musicSmile = (0.16 + 0.14 * mSavorMix + 0.12 * mHumMix) * groove;
           const humFunnel = mHumMix > 0.04 ? (0.16 + 0.24 * ((Math.sin(musicPhase * 1.5) + 1) * 0.5)) * mHumMix : 0;
           const humPucker = mHumMix > 0.04 ? (0.10 + 0.18 * ((Math.cos(musicPhase) + 1) * 0.5)) * mHumMix : 0;
-          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + vowelFormMod + musicSmile + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
+          setParamSafe(core, "ParamMouthOpenY", clamp(smoothMouthOpen, 0.0, 0.68), 1.0);
+          setParamSafe(core, "JawOpen", clamp(smoothJawOpen, 0.0, 0.42), 1.0);
+          setParamSafe(core, "ParamMouthForm", clamp(moodCur.smile + smileBreath + smoothSpeechForm + musicSmile + (baseMouthForm - 0.28), -1.0, 1.0), 1.0);
           setParamSafe(core, "CheekPuff", clamp(moodCur.cheekPuff, 0.0, 1.0), 1.0);
           setParamSafe(core, "MouthZ", clamp(moodCur.mouthZ, -1.0, 1.0), 1.0);
           setParamSafe(core, "MouthPressLipOpen", clamp(moodCur.mouthPress, -1.0, 1.0), 1.0);
-          setParamSafe(core, "mouthFunnel3", clamp(moodCur.mouthFunnel + humFunnel, 0.0, 1.0), 1.0);
-          setParamNorm(core, "mouthPucker", clamp(humPucker, 0.0, 0.5));
+          setParamSafe(core, "mouthFunnel3", clamp(moodCur.mouthFunnel + smoothSpeechFunnel + humFunnel, 0.0, 1.0), 1.0);
+          setParamNorm(core, "mouthPucker", clamp(smoothSpeechPucker + humPucker, -0.45, 0.55));
 
           // Eyebrow vertical height (with gentle musical accent lift).
           setParamSafe(core, "ParamBrowLY", clamp(moodCur.browLY + mBrow, -1.0, 1.0), 1.0);
@@ -859,25 +999,6 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           } else {
             setParamSafe(core, "ParamEyeLOpen", effectiveEyeCeiling, 1.0);
             setParamSafe(core, "ParamEyeROpen", effectiveEyeCeiling, 1.0);
-          }
-
-          // Real-time audio RMS lip-sync > streaming text rhythm > soft musical humming > mood resting mouth.
-          if (liveAudioActive) {
-            setParamSafe(core, "ParamMouthOpenY", clamp(audioMouthOpenY, 0.0, 0.96), 1.0);
-          } else if (isStreaming) {
-            speechPhase += dt * 18.5;
-            speechEnergy = Math.max(0.42, speechEnergy * Math.exp(-dt * 3.2));
-            const wave = 0.18 + Math.abs(Math.sin(speechPhase)) * 0.52 + Math.abs(Math.sin(speechPhase * 1.67 + 0.8)) * 0.30;
-            const mouthOpen = Math.min(0.92, wave * speechEnergy);
-            setParamSafe(core, "ParamMouthOpenY", mouthOpen, 1.0);
-          } else if (speechEnergy > 0.01) {
-            speechEnergy *= Math.exp(-dt * 14.0);
-            setParamSafe(core, "ParamMouthOpenY", Math.min(0.4, speechEnergy * 0.35), 1.0);
-          } else if (mHumMix > 0.03) {
-            const humSyllable = 0.06 + 0.18 * Math.pow((Math.sin(musicPhase * 1.0 + 0.5) + 1) * 0.5, 1.4);
-            setParamSafe(core, "ParamMouthOpenY", clamp(moodCur.mouthOpen + humSyllable * mHumMix, 0.0, 0.32), 1.0);
-          } else {
-            setParamSafe(core, "ParamMouthOpenY", moodCur.mouthOpen, 1.0);
           }
         }
 
@@ -1113,19 +1234,41 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           },
           setStreaming(flag) {
             isStreaming = !!flag;
-            if (!isStreaming) {
-              speechEnergy = 0;
-            } else {
-              speechEnergy = Math.max(speechEnergy, 0.55);
+            if (isStreaming) {
+              // Keep lips calmly closed until real spoken reply text arrives (never flap during <think>).
+              speechQueue.length = 0;
+              curViseme = null;
+              curVisemeElapsed = 0;
               idleSeconds = 0;
+            } else if (speechQueue.length > 3) {
+              // Finish gracefully within ~1s after streaming ends instead of babbling on.
+              speechQueue.splice(3);
+            }
+          },
+          enqueueSpeechVisemes(seq) {
+            const str = String(seq || "");
+            if (!str) return;
+            idleSeconds = 0;
+            for (let i = 0; i < str.length; i++) {
+              const ch = str[i];
+              if (visemeProfiles[ch]) {
+                speechQueue.push(ch);
+              }
+            }
+            // Cap pending queue at ~10 syllables (~3s) so fast LLM token bursts stay synced to reading pace.
+            if (speechQueue.length > 10) {
+              speechQueue.splice(0, speechQueue.length - 10);
             }
           },
           pulseSpeech(intensity = 0.8) {
-            speechEnergy = Math.min(1.0, Math.max(speechEnergy, intensity));
+            void intensity;
+            if (speechQueue.length < 3) {
+              speechQueue.push("e");
+            }
             idleSeconds = 0;
           },
           setAudioLipSync(openY, formDelta = 0) {
-            const o = Math.max(0, Math.min(0.96, Number(openY) || 0));
+            const o = Math.max(0, Math.min(0.68, Number(openY) || 0));
             const f = Math.max(-0.35, Math.min(0.35, Number(formDelta) || 0));
             audioMouthOpenY = o;
             audioMouthFormDelta = f;
@@ -1170,19 +1313,30 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
           setOutfit(outfitId, celebrate = false) {
             applyOutfitInternal(outfitId, !!celebrate);
           },
-          setMusicRhythm(energy, bpm, beatSerial, active, strength = 1.0) {
+          setMusicRhythm(energy, bpm, beatSerial, active, strength = 1.0, tempoNorm = 0.4, punchiness = 0.45, beatStrength = 0.5) {
             musicTargetEnergy = clamp(Number(energy) || 0, 0.0, 1.0);
             const nextBPM = Number(bpm);
-            if (isFinite(nextBPM) && nextBPM >= 60 && nextBPM <= 160) {
+            if (isFinite(nextBPM) && nextBPM >= 50 && nextBPM <= 185) {
               musicTargetBPM = nextBPM;
+            }
+            const nextNorm = Number(tempoNorm);
+            if (isFinite(nextNorm)) {
+              musicTargetTempoNorm = clamp(nextNorm, 0.0, 1.0);
+            }
+            const nextPunch = Number(punchiness);
+            if (isFinite(nextPunch)) {
+              musicTargetPunch = clamp(nextPunch, 0.0, 1.0);
             }
             const serial = Math.floor(Number(beatSerial) || 0);
             if (serial !== musicLastBeatSerial && serial > 0) {
               musicLastBeatSerial = serial;
               if (musicActiveMix > 0.15) {
-                const twoPi = Math.PI * 2;
-                let phaseErr = -((((musicPhase % twoPi) + twoPi + Math.PI) % twoPi) - Math.PI);
-                musicPhaseCorrection = clamp(phaseErr * 0.26, -0.45, 0.45);
+                const lockPeriod = musicHalfTimeMode ? Math.PI : (Math.PI * 2);
+                const halfPeriod = lockPeriod * 0.5;
+                let phaseErr = -((((musicPhase % lockPeriod) + lockPeriod + halfPeriod) % lockPeriod) - halfPeriod);
+                musicPhaseCorrection = clamp(phaseErr * 0.45, -0.72, 0.72);
+                const bs = clamp(Number(beatStrength) || 0.5, 0.0, 1.0);
+                musicBeatImpulse = Math.max(musicBeatImpulse, bs * (0.40 + 0.60 * musicTargetPunch));
               }
             }
             musicActive = !!active;

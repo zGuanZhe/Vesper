@@ -10,7 +10,7 @@ enum MusicRhythmStatus: Equatable {
     case disabled
     case waitingForApp(String)
     case listeningSilent(String)
-    case grooving(sourceName: String, bpm: Int)
+    case grooving(sourceName: String, bpm: Int, style: MusicRhythmStyle)
     case permissionHint(String)
     case error(String)
 
@@ -22,8 +22,10 @@ enum MusicRhythmStatus: Equatable {
             return "等待 \(app) 播放音乐…"
         case .listeningSilent(let src):
             return "正在监听 \(src)（当前静音或暂停）"
-        case .grooving(let src, let bpm):
-            return bpm > 0 ? "正随 \(src) 律动（约 \(bpm) BPM）♪" : "正随 \(src) 轻轻律动 ♪"
+        case .grooving(let src, let bpm, let style):
+            return bpm > 0
+                ? "正随 \(src) 律动（\(style.displayName) · 约 \(bpm) BPM）♪"
+                : "正随 \(src) 轻轻律动 ♪"
         case .permissionHint(let src):
             return "已连上 \(src) 但收到静音帧，请检查「系统音频录制」权限"
         case .error(let msg):
@@ -65,6 +67,7 @@ final class MusicRhythmService {
     private var reconcileTimer: Timer?
     private var lastTickTime: CFTimeInterval = CACurrentMediaTime()
     private var lastPushTime: CFTimeInterval = 0
+    private var lastDiagLogTime: CFTimeInterval = 0
     private var lastPushedBeatSerial: Int = 0
     private var lastSentWasActive: Bool = false
     private var silentWhileAppRunningSeconds: Double = 0
@@ -108,9 +111,16 @@ final class MusicRhythmService {
     func toggleAuditionGroove() {
         isAuditioning.toggle()
         if isAuditioning {
-            let demo = MusicRhythmFrame(energy: 0.72, beatSerial: 1, isActive: true, estimatedBPM: 102)
+            let demo = MusicRhythmFrame(
+                energy: 0.72,
+                beatSerial: 1,
+                beatStrength: 0.65,
+                isActive: true,
+                estimatedBPM: 104,
+                punchiness: 0.55
+            )
             currentFrame = demo
-            status = .grooving(sourceName: "试演", bpm: 102)
+            status = .grooving(sourceName: "试演", bpm: 104, style: demo.style)
             onRhythmFrame?(demo, settingsStore.settings.musicRhythmIntensity)
         } else {
             currentFrame = .idle
@@ -355,7 +365,13 @@ final class MusicRhythmService {
         lastTickTime = now
 
         let stats = dspBridge.drain()
-        let frame = beatDetector.process(bassRMS: stats.bassRMS, fullRMS: stats.fullRMS, dt: dt)
+        let frame = beatDetector.process(
+            bassRMS: stats.bassRMS,
+            midRMS: stats.midRMS,
+            highRMS: stats.highRMS,
+            fullRMS: stats.fullRMS,
+            dt: dt
+        )
         currentFrame = frame
 
         let sourceLabel = (activeSourceMode ?? settingsStore.settings.musicRhythmSource) == .echoMusic
@@ -370,7 +386,11 @@ final class MusicRhythmService {
         }
 
         if frame.isActive {
-            status = .grooving(sourceName: sourceLabel, bpm: Int(round(frame.estimatedBPM)))
+            status = .grooving(sourceName: sourceLabel, bpm: Int(round(frame.estimatedBPM)), style: frame.style)
+            if now - lastDiagLogTime >= 2.5 {
+                lastDiagLogTime = now
+                Self.logger.notice("rhythm bpm=\(String(format: "%.1f", frame.estimatedBPM), privacy: .public) style=\(frame.style.rawValue, privacy: .public) norm=\(String(format: "%.2f", frame.tempoNorm), privacy: .public) punch=\(String(format: "%.2f", frame.punchiness), privacy: .public) E=\(String(format: "%.2f", frame.energy), privacy: .public) bass=\(String(format: "%.3f", stats.bassRMS), privacy: .public) mid=\(String(format: "%.3f", stats.midRMS), privacy: .public) high=\(String(format: "%.3f", stats.highRMS), privacy: .public) beats=\(frame.beatSerial)")
+            }
             let beatChanged = frame.beatSerial != lastPushedBeatSerial
             // Push at ~10Hz (or immediately on a confirmed downbeat) so WKWebView runs smoothly at 60fps
             // without 30Hz JS-bridge contention against cursor gaze updates.
@@ -542,52 +562,77 @@ private final class WorkspaceObserverBox: @unchecked Sendable {
     }
 }
 
-// MARK: - Lock-Protected Nonisolated Low-Pass Bass Energy Bridge
+// MARK: - Lock-Protected Nonisolated 3-Band Crossover Energy Bridge
 
 private struct DSPStatsSnapshot: Sendable {
     let bassRMS: Double
+    let midRMS: Double
+    let highRMS: Double
     let fullRMS: Double
     let sampleCount: Int
 }
 
-/// Computes 2-pole Butterworth low-pass (165Hz) bass energy and full-band RMS with zero heap allocations
-/// on Core Audio's audio delivery queue, exchanging tiny POD accumulators cleanly with the main thread.
+/// Computes a zero-allocation 3-band crossover (bass < 175Hz, mid 175-2200Hz, high > 2200Hz)
+/// plus full-band RMS on Core Audio's delivery queue via two 2-pole Butterworth low-pass biquads.
 private final class ProcessTapDSPBridge: @unchecked Sendable {
     private var lock = os_unfair_lock_s()
-    private var b0: Double = 0.000116
-    private var b1: Double = 0.000232
-    private var b2: Double = 0.000116
-    private var a1: Double = -1.969
-    private var a2: Double = 0.9695
-    private var x1: Double = 0
-    private var x2: Double = 0
-    private var y1: Double = 0
-    private var y2: Double = 0
+    // Low-pass #1 (175 Hz -> kick/sub-bass)
+    private var b0Low: Double = 0.000130
+    private var b1Low: Double = 0.000260
+    private var b2Low: Double = 0.000130
+    private var a1Low: Double = -1.9675
+    private var a2Low: Double = 0.9680
+    private var lx1: Double = 0
+    private var lx2: Double = 0
+    private var ly1: Double = 0
+    private var ly2: Double = 0
+
+    // Low-pass #2 (2200 Hz -> mid = lp2 - lp1, high = x - lp2)
+    private var b0Mid: Double = 0.0176
+    private var b1Mid: Double = 0.0352
+    private var b2Mid: Double = 0.0176
+    private var a1Mid: Double = -1.589
+    private var a2Mid: Double = 0.659
+    private var mx1: Double = 0
+    private var mx2: Double = 0
+    private var my1: Double = 0
+    private var my2: Double = 0
 
     private var sumBassSq: Double = 0
+    private var sumMidSq: Double = 0
+    private var sumHighSq: Double = 0
     private var sumFullSq: Double = 0
     private var sampleCount: Int = 0
 
     func configure(sampleRate: Double) {
         let fs = max(8_000, sampleRate)
-        let fc = 165.0
-        let k = tan(.pi * fc / fs)
-        let norm = 1.0 / (1.0 + sqrt(2.0) * k + k * k)
+        let lowC = Self.butterworthLowPass(fc: 175.0, fs: fs)
+        let midC = Self.butterworthLowPass(fc: min(2_200.0, fs * 0.35), fs: fs)
 
         os_unfair_lock_lock(&lock)
-        b0 = k * k * norm
-        b1 = 2.0 * b0
-        b2 = b0
-        a1 = 2.0 * (k * k - 1.0) * norm
-        a2 = (1.0 - sqrt(2.0) * k + k * k) * norm
-        x1 = 0; x2 = 0; y1 = 0; y2 = 0
+        b0Low = lowC.b0; b1Low = lowC.b1; b2Low = lowC.b2; a1Low = lowC.a1; a2Low = lowC.a2
+        b0Mid = midC.b0; b1Mid = midC.b1; b2Mid = midC.b2; a1Mid = midC.a1; a2Mid = midC.a2
+        lx1 = 0; lx2 = 0; ly1 = 0; ly2 = 0
+        mx1 = 0; mx2 = 0; my1 = 0; my2 = 0
         os_unfair_lock_unlock(&lock)
+    }
+
+    private static func butterworthLowPass(fc: Double, fs: Double) -> (b0: Double, b1: Double, b2: Double, a1: Double, a2: Double) {
+        let k = tan(.pi * fc / fs)
+        let norm = 1.0 / (1.0 + sqrt(2.0) * k + k * k)
+        let b0 = k * k * norm
+        let b1 = 2.0 * b0
+        let b2 = b0
+        let a1 = 2.0 * (k * k - 1.0) * norm
+        let a2 = (1.0 - sqrt(2.0) * k + k * k) * norm
+        return (b0, b1, b2, a1, a2)
     }
 
     func reset() {
         os_unfair_lock_lock(&lock)
-        x1 = 0; x2 = 0; y1 = 0; y2 = 0
-        sumBassSq = 0; sumFullSq = 0; sampleCount = 0
+        lx1 = 0; lx2 = 0; ly1 = 0; ly2 = 0
+        mx1 = 0; mx2 = 0; my1 = 0; my2 = 0
+        sumBassSq = 0; sumMidSq = 0; sumHighSq = 0; sumFullSq = 0; sampleCount = 0
         os_unfair_lock_unlock(&lock)
     }
 
@@ -605,7 +650,6 @@ private final class ProcessTapDSPBridge: @unchecked Sendable {
         let ptr = rawPtr.assumingMemoryBound(to: Float.self)
 
         if abl.count == 1 && channels >= 2 {
-            // Interleaved stereo/multi-channel float PCM
             let frames = floatCount / channels
             for f in 0..<frames {
                 let base = f * channels
@@ -614,7 +658,6 @@ private final class ProcessTapDSPBridge: @unchecked Sendable {
             }
         } else if abl.count >= 2,
                   let rightRaw = abl[1].mData {
-            // Non-interleaved stereo float PCM
             let rightPtr = rightRaw.assumingMemoryBound(to: Float.self)
             let frames = min(floatCount, Int(abl[1].mDataByteSize) / MemoryLayout<Float>.size)
             for f in 0..<frames {
@@ -622,7 +665,6 @@ private final class ProcessTapDSPBridge: @unchecked Sendable {
                 accumulateSampleLocked(mono)
             }
         } else {
-            // Mono float PCM
             for f in 0..<floatCount {
                 accumulateSampleLocked(Double(ptr[f]))
             }
@@ -631,12 +673,21 @@ private final class ProcessTapDSPBridge: @unchecked Sendable {
 
     private func accumulateSampleLocked(_ x: Double) {
         guard x.isFinite else { return }
-        let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-        x2 = x1; x1 = x
-        y2 = y1; y1 = y
+        let bass = b0Low * x + b1Low * lx1 + b2Low * lx2 - a1Low * ly1 - a2Low * ly2
+        lx2 = lx1; lx1 = x
+        ly2 = ly1; ly1 = bass
+
+        let lowMid = b0Mid * x + b1Mid * mx1 + b2Mid * mx2 - a1Mid * my1 - a2Mid * my2
+        mx2 = mx1; mx1 = x
+        my2 = my1; my1 = lowMid
+
+        let mid = lowMid - bass
+        let high = x - lowMid
 
         sumFullSq += x * x
-        sumBassSq += y * y
+        sumBassSq += bass * bass
+        sumMidSq += mid * mid
+        sumHighSq += high * high
         sampleCount += 1
     }
 
@@ -644,18 +695,25 @@ private final class ProcessTapDSPBridge: @unchecked Sendable {
         os_unfair_lock_lock(&lock)
         let n = sampleCount
         let bass = sumBassSq
+        let mid = sumMidSq
+        let high = sumHighSq
         let full = sumFullSq
         sumBassSq = 0
+        sumMidSq = 0
+        sumHighSq = 0
         sumFullSq = 0
         sampleCount = 0
         os_unfair_lock_unlock(&lock)
 
         guard n > 0 else {
-            return DSPStatsSnapshot(bassRMS: 0, fullRMS: 0, sampleCount: 0)
+            return DSPStatsSnapshot(bassRMS: 0, midRMS: 0, highRMS: 0, fullRMS: 0, sampleCount: 0)
         }
+        let invN = 1.0 / Double(n)
         return DSPStatsSnapshot(
-            bassRMS: sqrt(bass / Double(n)),
-            fullRMS: sqrt(full / Double(n)),
+            bassRMS: sqrt(bass * invN),
+            midRMS: sqrt(mid * invN),
+            highRMS: sqrt(high * invN),
+            fullRMS: sqrt(full * invN),
             sampleCount: n
         )
     }

@@ -56,20 +56,23 @@ enum GlassMaterialKind: String, CaseIterable, Identifiable {
 final class GlassTuningConfig {
     static let shared = GlassTuningConfig()
 
-    // Default tuned toward clean single-layer native Liquid Glass (zero double-rim / dark bezel artifacts).
-    var backdropMode: GlassBackdropMode = .regular
+    // Default: Apple native `.clear` Liquid Glass with calibrated smoked-amethyst tint & adaptive reading depth —
+    // crisper & glossier than milky `.regular`, while keeping high contrast without raw `variant 15` bleed-through.
+    var backdropMode: GlassBackdropMode = .clear
+    /// Optional `NSGlassEffectView` internal `_variant` (`-1` = standard public `.style`, `0...19` = macOS Tahoe/27 variants).
+    var glassVariant: Int = -1
     var materialKind: GlassMaterialKind = .hudWindow
     var materialAlpha: Double = 0.0
     var tintAlpha: Double = 0.0
-    var tintGray: Double = 0.12
-    var scrimAlpha: Double = 0.06
-    var wellAlpha: Double = 0.20
+    var tintGray: Double = 0.10
+    var scrimAlpha: Double = 0.08
+    var wellAlpha: Double = 0.13
     var cornerRadius: Double = 24
     var showCustomRim: Bool = false
     var useInnerGlassButtons: Bool = false
     var prominentSolidFill: Bool = false
-    var interactiveGlass: Bool = true
-    var controlBorderAlpha: Double = 0.14
+    var interactiveGlass: Bool = false
+    var controlBorderAlpha: Double = 0.13
 
     var onChange: (() -> Void)?
 
@@ -77,8 +80,45 @@ final class GlassTuningConfig {
         onChange?()
     }
 
+    func applyPresetCrystalClear() {
+        backdropMode = .clear
+        glassVariant = -1
+        materialKind = .hudWindow
+        materialAlpha = 0.0
+        tintAlpha = 0.0
+        tintGray = 0.10
+        scrimAlpha = 0.08
+        wellAlpha = 0.13
+        cornerRadius = 24
+        showCustomRim = false
+        useInnerGlassButtons = false
+        prominentSolidFill = false
+        interactiveGlass = false
+        controlBorderAlpha = 0.13
+        notifyChanged()
+    }
+
+    func applyPresetAppleVariant15() {
+        backdropMode = .regular
+        glassVariant = 15
+        materialKind = .hudWindow
+        materialAlpha = 0.0
+        tintAlpha = 0.0
+        tintGray = 0.12
+        scrimAlpha = 0.0
+        wellAlpha = 0.15
+        cornerRadius = 24
+        showCustomRim = false
+        useInnerGlassButtons = false
+        prominentSolidFill = false
+        interactiveGlass = true
+        controlBorderAlpha = 0.12
+        notifyChanged()
+    }
+
     func applyPresetSpotlightDark() {
         backdropMode = .clearOverMaterial
+        glassVariant = -1
         materialKind = .hudWindow
         materialAlpha = 0.62
         tintAlpha = 0.0
@@ -96,6 +136,7 @@ final class GlassTuningConfig {
 
     func applyPresetUltraClear() {
         backdropMode = .clearOverMaterial
+        glassVariant = -1
         materialKind = .underWindowBackground
         materialAlpha = 0.34
         tintAlpha = 0.0
@@ -113,6 +154,7 @@ final class GlassTuningConfig {
 
     func applyPresetNativeRegular() {
         backdropMode = .regular
+        glassVariant = -1
         materialKind = .hudWindow
         materialAlpha = 0.0
         tintAlpha = 0.0
@@ -130,6 +172,7 @@ final class GlassTuningConfig {
 
     func applyPresetPureClear() {
         backdropMode = .clear
+        glassVariant = -1
         materialKind = .hudWindow
         materialAlpha = 0.0
         tintAlpha = 0.0
@@ -148,6 +191,7 @@ final class GlassTuningConfig {
     func exportSwiftSnippet() -> String {
         """
         backdropMode = .\(backdropMode.rawValue)
+        glassVariant = \(glassVariant)
         materialKind = .\(materialKind.rawValue)
         materialAlpha = \(String(format: "%.2f", materialAlpha))
         tintAlpha = \(String(format: "%.2f", tintAlpha))

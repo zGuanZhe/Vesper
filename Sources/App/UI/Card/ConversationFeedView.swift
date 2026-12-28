@@ -6,6 +6,7 @@ struct ConversationFeedView: View {
     let messages: [ConversationMessage]
     let assistantDisplayName: String
     let copiedFeedbackID: String?
+    var maxHeight: CGFloat = GlassTokens.maxConversationHeight
     let onCopyMessage: (ConversationMessage) -> Void
     let onRetry: () -> Void
 
@@ -17,7 +18,7 @@ struct ConversationFeedView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
-                ScrollView(.vertical, showsIndicators: measuredContentHeight > GlassTokens.maxConversationHeight) {
+                ScrollView(.vertical, showsIndicators: measuredContentHeight > maxHeight) {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(messages) { message in
                             messageRow(message)
@@ -41,9 +42,9 @@ struct ConversationFeedView: View {
                         }
                     }
                 }
-                .frame(height: min(max(measuredContentHeight, 44), GlassTokens.maxConversationHeight))
+                .frame(height: min(max(measuredContentHeight, 44), maxHeight))
                 .mask {
-                    if measuredContentHeight > GlassTokens.maxConversationHeight {
+                    if measuredContentHeight > maxHeight {
                         VStack(spacing: 0) {
                             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                                 .frame(height: 12)
@@ -60,6 +61,12 @@ struct ConversationFeedView: View {
                     return distanceFromBottom > 24
                 } action: { _, below in
                     hasMoreBelow = below
+                }
+                .onChange(of: messages.last?.toolSteps.count ?? 0) { oldCount, newCount in
+                    guard newCount > oldCount, messages.last?.isStreaming == true else { return }
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("conversation-bottom", anchor: .bottom)
+                    }
                 }
                 .onChange(of: messages.count) { oldCount, newCount in
                     guard newCount > oldCount else { return }
@@ -84,7 +91,7 @@ struct ConversationFeedView: View {
                     }
                 }
 
-                if hasMoreBelow && measuredContentHeight > GlassTokens.maxConversationHeight {
+                if hasMoreBelow && measuredContentHeight > maxHeight {
                     Button {
                         withAnimation(.easeOut(duration: 0.22)) {
                             proxy.scrollTo("conversation-bottom", anchor: .bottom)
@@ -226,6 +233,7 @@ private struct AssistantMessageView: View {
     let onRetry: () -> Void
 
     @State private var showReasoning = false
+    @State private var showAllToolSteps = false
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -241,13 +249,17 @@ private struct AssistantMessageView: View {
                         .foregroundStyle(GlassTokens.softLilac)
                 }
 
-                if message.hasReasoning {
+                if message.hasToolSteps {
+                    toolStepsConversationFeed
+                }
+
+                if message.hasReasoning && !message.hasToolSteps {
                     reasoningDisclosure
                 }
 
                 if !message.displayText.isEmpty {
                     MarkdownMathView(markdown: message.displayText)
-                } else if message.isStreaming && !message.hasReasoning {
+                } else if message.isStreaming && !message.hasReasoning && !message.hasToolSteps {
                     HStack(spacing: 8) {
                         BreathingDotsView()
                         Text("思考中")
@@ -346,6 +358,82 @@ private struct AssistantMessageView: View {
         }
         .onHover { hovering in
             isHovering = hovering
+        }
+    }
+
+    private var toolStepsConversationFeed: some View {
+        let total = message.toolSteps.count
+        let visibleSteps: [ToolActivityEvent] = (showAllToolSteps || total <= 3)
+            ? message.toolSteps
+            : Array(message.toolSteps.suffix(3))
+        let hiddenCount = max(0, total - visibleSteps.count)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if total > 3 {
+                Button {
+                    withAnimation(GlassTokens.chipSpring) {
+                        showAllToolSteps.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showAllToolSteps ? "chevron.up" : "list.bullet")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(showAllToolSteps ? "收起历史步骤（共 \(total) 步）" : "已折叠前 \(hiddenCount) 步 · 共 \(total) 步")
+                            .font(.system(size: 10, weight: .medium))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(GlassTokens.softLilac.opacity(0.90))
+                    .padding(.bottom, 1)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ForEach(visibleSteps) { step in
+                HStack(alignment: .center, spacing: 6) {
+                    switch step.state {
+                    case .running:
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(GlassTokens.softLilac)
+                            .scaleEffect(0.72)
+                            .frame(width: 12, height: 12)
+                    case .done:
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(GlassTokens.softLilac.opacity(0.88))
+                            .frame(width: 12, height: 12)
+                    case .error:
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(GlassTokens.orchidGlow)
+                            .frame(width: 12, height: 12)
+                    }
+
+                    Text(step.title)
+                        .font(.system(size: 11.5, weight: step.state == .running ? .medium : .regular))
+                        .foregroundStyle(step.state == .running ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 0)
+
+                    if let dur = step.durationSeconds, dur >= 0.4, step.state != .running {
+                        Text(String(format: "%.1fs", dur))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .background(
+            GlassTokens.primaryPurple.opacity(colorScheme == .dark ? 0.13 : 0.08),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(GlassTokens.softLilac.opacity(0.24), lineWidth: 0.55)
         }
     }
 

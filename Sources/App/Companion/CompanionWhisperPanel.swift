@@ -300,17 +300,17 @@ private struct CompanionWhisperBubbleView: View {
 
     private var lavenderGlassTint: Color {
         if colorScheme == .dark {
-            return GlassTokens.branchViolet.opacity(state.isHovered ? 0.44 : 0.36)
+            return Color(red: 0.16, green: 0.10, blue: 0.30).opacity(state.isHovered ? 0.44 : 0.36)
         }
-        return GlassTokens.primaryPurple.opacity(state.isHovered ? 0.24 : 0.16)
+        return GlassTokens.primaryPurple.opacity(state.isHovered ? 0.20 : 0.13)
     }
 
     private var softVioletWash: LinearGradient {
         if colorScheme == .dark {
             return LinearGradient(
                 colors: [
-                    GlassTokens.softLilac.opacity(state.isHovered ? 0.20 : 0.14),
-                    GlassTokens.branchViolet.opacity(state.isHovered ? 0.18 : 0.12)
+                    GlassTokens.softLilac.opacity(state.isHovered ? 0.13 : 0.08),
+                    GlassTokens.branchViolet.opacity(state.isHovered ? 0.12 : 0.06)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -318,8 +318,8 @@ private struct CompanionWhisperBubbleView: View {
         }
         return LinearGradient(
             colors: [
-                Color.white.opacity(0.30),
-                GlassTokens.softLilac.opacity(state.isHovered ? 0.22 : 0.14)
+                Color.white.opacity(0.20),
+                GlassTokens.softLilac.opacity(state.isHovered ? 0.16 : 0.10)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -381,7 +381,7 @@ private struct CompanionWhisperBubbleView: View {
                             .background(solidFallbackFill, in: bubbleShape)
                     } else {
                         bubbleContent
-                            .glassEffect(.regular.tint(lavenderGlassTint), in: bubbleShape)
+                            .glassEffect(.clear.tint(lavenderGlassTint), in: bubbleShape)
                     }
                 }
                 .shadow(

@@ -4,6 +4,12 @@ import OSLog
 import ServiceManagement
 import VesperCore
 
+enum LaunchAtLoginStatus: Equatable {
+    case enabled
+    case disabled
+    case needsAttention(String)
+}
+
 @Observable
 @MainActor
 final class SettingsStore {
@@ -11,14 +17,20 @@ final class SettingsStore {
 
     private static let defaultsKey = "vesper.settings.v1"
     private static let apiKeyAccount = "gateway.apiKey"
+    private static let launchAgentLabel = "com.guan.vesper"
     private static let logger = Logger(subsystem: "com.guan.Vesper", category: "loginItem")
 
     private let defaults: UserDefaults
     private let secretStore: any SecretStoreProtocol
     private var isApplyingLaunchAtLoginState = false
 
-    private(set) var launchAtLoginStatus: SMAppService.Status = .notRegistered
+    private(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
     private(set) var launchAtLoginError: String?
+
+    private var launchAgentURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(Self.launchAgentLabel).plist")
+    }
 
     var settings: AppSettings {
         didSet {
@@ -57,6 +69,10 @@ final class SettingsStore {
         FileManager.default.isExecutableFile(atPath: settings.antigravityBinaryPath)
     }
 
+    var antigravityCUStatus: AntigravityCUEnvironmentStatus {
+        AntigravityComputerUseProfile.checkEnvironment(agyBinaryPath: settings.antigravityBinaryPath)
+    }
+
     func makeProvider() -> OpenAICompatibleProvider {
         OpenAICompatibleProvider(
             baseURL: settings.baseURL,
@@ -65,16 +81,23 @@ final class SettingsStore {
         )
     }
 
-    func makeProvider(for backend: ChatBackendKind) -> any AIProviderProtocol {
+    func makeAntigravityProvider(sessionKey: UUID? = nil) -> AntigravityProvider {
+        AntigravityProvider(
+            binaryPath: settings.antigravityBinaryPath,
+            mode: settings.antigravityMode,
+            workingDirectory: settings.antigravityWorkingDirectory,
+            useLeanCUAgent: settings.antigravityUseLeanCUAgent,
+            autoApproveCU: settings.antigravityAutoApproveCU,
+            sessionKey: sessionKey
+        )
+    }
+
+    func makeProvider(for backend: ChatBackendKind, sessionKey: UUID? = nil) -> any AIProviderProtocol {
         switch backend {
         case .openAICompatible:
             return makeProvider()
         case .antigravity:
-            return AntigravityProvider(
-                binaryPath: settings.antigravityBinaryPath,
-                mode: settings.antigravityMode,
-                workingDirectory: settings.antigravityWorkingDirectory
-            )
+            return makeAntigravityProvider(sessionKey: sessionKey)
         }
     }
 
@@ -90,36 +113,45 @@ final class SettingsStore {
         }
     }
 
+    /// Reconciles per-user LaunchAgent (`~/Library/LaunchAgents/com.guan.vesper.plist`).
+    /// On macOS 26/27, `SMAppService.mainApp` silently skips self-signed apps without an Apple
+    /// TeamIdentifier in `~/Applications` at login, whereas a standard LaunchAgent runs reliably.
     func reconcileLaunchAtLogin() {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let service = SMAppService.mainApp
-        let status = service.status
-        launchAtLoginStatus = status
+
+        let legacyEnabled = (SMAppService.mainApp.status == .enabled)
+        if !settings.launchAtLogin && (legacyEnabled || isLaunchAgentInstalledAndCurrent()) {
+            setLaunchAtLoginFlagWithoutSync(true)
+        }
 
         if settings.launchAtLogin {
-            if status == .notRegistered || status == .notFound {
-                Self.logger.notice("Preference launchAtLogin is true but SMAppService status=\(status.rawValue); registering.")
+            if !isLaunchAgentInstalledAndCurrent() || legacyEnabled {
+                Self.logger.notice("Reconciling LaunchAgent login item (legacySMAppService=\(legacyEnabled)).")
                 syncLaunchAtLogin(true)
-            } else if status == .requiresApproval {
-                launchAtLoginError = nil
-                Self.logger.notice("SMAppService.mainApp requires approval in System Settings.")
-            } else if status == .enabled {
-                launchAtLoginError = nil
-                Self.logger.info("SMAppService.mainApp is enabled.")
             } else {
-                launchAtLoginError = "当前应用状态异常（status=\(status.rawValue)）。"
-                Self.logger.error("Unexpected SMAppService.mainApp status: \(status.rawValue)")
+                ensureLaunchAgentEnabledInLaunchd()
+                launchAtLoginStatus = .enabled
+                launchAtLoginError = nil
             }
-        } else if status == .enabled {
-            setLaunchAtLoginFlagWithoutSync(true)
+        } else {
+            if FileManager.default.fileExists(atPath: launchAgentURL.path) || legacyEnabled {
+                syncLaunchAtLogin(false)
+            } else {
+                launchAtLoginStatus = .disabled
+                launchAtLoginError = nil
+            }
         }
     }
 
     func refreshLaunchAtLoginStatus() {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let status = SMAppService.mainApp.status
-        launchAtLoginStatus = status
-        if status == .enabled || status == .requiresApproval {
+        if isLaunchAgentInstalledAndCurrent() {
+            launchAtLoginStatus = .enabled
+            launchAtLoginError = nil
+        } else if settings.launchAtLogin {
+            launchAtLoginStatus = .needsAttention("偏好已开启，但 LaunchAgent 尚未写入")
+        } else {
+            launchAtLoginStatus = .disabled
             launchAtLoginError = nil
         }
     }
@@ -141,36 +173,98 @@ final class SettingsStore {
         settings.launchAtLogin = value
     }
 
+    private func currentExecutablePath() -> String? {
+        guard let execPath = Bundle.main.executablePath,
+              FileManager.default.isExecutableFile(atPath: execPath) else {
+            return nil
+        }
+        return execPath
+    }
+
+    private func isLaunchAgentInstalledAndCurrent() -> Bool {
+        guard let expectedExec = currentExecutablePath(),
+              let data = try? Data(contentsOf: launchAgentURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let args = plist["ProgramArguments"] as? [String],
+              args.first == expectedExec,
+              (plist["RunAtLoad"] as? Bool) == true else {
+            return false
+        }
+        return true
+    }
+
+    private func unregisterLegacySMAppServiceIfNeeded() {
+        let status = SMAppService.mainApp.status
+        if status == .enabled || status == .requiresApproval {
+            do {
+                try SMAppService.mainApp.unregister()
+                Self.logger.notice("Unregistered legacy SMAppService.mainApp login item.")
+            } catch {
+                Self.logger.warning("Failed to unregister legacy SMAppService.mainApp: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func runLaunchctl(_ arguments: [String]) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = arguments
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
+    }
+
+    private func ensureLaunchAgentEnabledInLaunchd() {
+        let domainTarget = "gui/\(getuid())/\(Self.launchAgentLabel)"
+        runLaunchctl(["enable", domainTarget])
+    }
+
     private func syncLaunchAtLogin(_ enabled: Bool) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let service = SMAppService.mainApp
         launchAtLoginError = nil
+        unregisterLegacySMAppServiceIfNeeded()
+
         do {
             if enabled {
-                if service.status != .enabled {
-                    try service.register()
+                guard let execPath = currentExecutablePath() else {
+                    throw NSError(domain: "VesperLoginItem", code: 1, userInfo: [NSLocalizedDescriptionKey: "未找到 Vesper 可执行路径"])
                 }
+                let dir = launchAgentURL.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+                let bundleID = Bundle.main.bundleIdentifier ?? "com.guan.Vesper"
+                let plistObject: [String: Any] = [
+                    "Label": Self.launchAgentLabel,
+                    "AssociatedBundleIdentifiers": [bundleID],
+                    "ProgramArguments": [execPath],
+                    "RunAtLoad": true,
+                    "ProcessType": "Interactive"
+                ]
+                let data = try PropertyListSerialization.data(
+                    fromPropertyList: plistObject,
+                    format: .xml,
+                    options: 0
+                )
+                try data.write(to: launchAgentURL, options: .atomic)
+                ensureLaunchAgentEnabledInLaunchd()
+                launchAtLoginStatus = .enabled
+                Self.logger.notice("Installed LaunchAgent at \(self.launchAgentURL.path, privacy: .public)")
             } else {
-                if service.status == .enabled || service.status == .requiresApproval {
-                    try service.unregister()
+                let domainTarget = "gui/\(getuid())/\(Self.launchAgentLabel)"
+                runLaunchctl(["bootout", domainTarget])
+                if FileManager.default.fileExists(atPath: launchAgentURL.path) {
+                    try FileManager.default.removeItem(at: launchAgentURL)
                 }
-            }
-            let updatedStatus = service.status
-            launchAtLoginStatus = updatedStatus
-            Self.logger.info("syncLaunchAtLogin(\(enabled)) completed; status=\(updatedStatus.rawValue)")
-            if enabled && updatedStatus != .enabled && updatedStatus != .requiresApproval {
-                setLaunchAtLoginFlagWithoutSync(false)
-                launchAtLoginError = "注册未生效（status=\(updatedStatus.rawValue)）。"
+                launchAtLoginStatus = .disabled
+                Self.logger.notice("Removed LaunchAgent at \(self.launchAgentURL.path, privacy: .public)")
             }
         } catch {
-            let updatedStatus = service.status
-            launchAtLoginStatus = updatedStatus
             launchAtLoginError = error.localizedDescription
-            Self.logger.error("syncLaunchAtLogin(\(enabled)) failed: \(error.localizedDescription, privacy: .public); status=\(updatedStatus.rawValue)")
+            launchAtLoginStatus = .needsAttention(error.localizedDescription)
+            Self.logger.error("syncLaunchAtLogin(\(enabled)) failed: \(error.localizedDescription, privacy: .public)")
             if enabled {
-                setLaunchAtLoginFlagWithoutSync(updatedStatus == .enabled || updatedStatus == .requiresApproval)
-            } else {
-                setLaunchAtLoginFlagWithoutSync(updatedStatus == .enabled)
+                setLaunchAtLoginFlagWithoutSync(isLaunchAgentInstalledAndCurrent())
             }
         }
     }

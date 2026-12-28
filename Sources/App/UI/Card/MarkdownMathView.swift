@@ -32,6 +32,7 @@ struct MarkdownMathView: View {
                 }
             }
         }
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -41,16 +42,29 @@ private struct BlockMathFormulaView: View {
     let color: Color
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Math(latex)
-                .mathFont(.init(name: .latinModern, size: 15.5))
-                .mathTypesettingStyle(.display)
-                .mathRenderingMode(.multicolor(base: color))
+        let normalized = MarkdownMathParser.normalizeLatex(latex)
+        let font = Math.Font(name: .latinModern, size: 15.5)
+        let bounds = Math.typographicBounds(for: normalized, fitting: .unspecified, font: font, style: .display)
+
+        if bounds.width > 0.1 && (bounds.ascent + bounds.descent) > 0.1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Math(normalized)
+                    .mathFont(font)
+                    .mathTypesettingStyle(.display)
+                    .mathRenderingMode(.multicolor(base: color))
+                    .fixedSize()
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 260, alignment: .center)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            Text(latex)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(color)
                 .padding(.vertical, 6)
-                .padding(.horizontal, 6)
-                .frame(minWidth: 260, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -92,12 +106,79 @@ private struct MarkdownChunkWithInlineMathView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private static func isListItemLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+            return true
+        }
+        return trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) != nil
+    }
+
     private func splitLinesRespectingFences(_ text: String) -> [SubBlock] {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var result: [SubBlock] = []
-        var structuredBuf: [String] = []
+        let n = lines.count
+
+        // First pass: mark lines that are inside fenced code blocks vs inline-math lines,
+        // and promote entire contiguous list runs whenever ANY item in the list contains inline math
+        // so all numbered/bulleted items share identical markers and leading indentation.
+        var inFenceFlags = [Bool](repeating: false, count: n)
+        var routeInline = [Bool](repeating: false, count: n)
         var inFence = false
         var fenceChar: Character = "`"
+
+        for i in 0..<n {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let marker = trimmed.first!
+                if !inFence {
+                    inFence = true
+                    fenceChar = marker
+                } else if marker == fenceChar {
+                    inFence = false
+                }
+                inFenceFlags[i] = true
+                continue
+            }
+            inFenceFlags[i] = inFence
+            if !inFence && MarkdownMathParser.containsInlineMath(lines[i]) {
+                routeInline[i] = true
+            }
+        }
+
+        // Promote contiguous list blocks (allowing single blank lines between items) if any item has math.
+        var idx = 0
+        while idx < n {
+            if !inFenceFlags[idx] && Self.isListItemLine(lines[idx]) {
+                let start = idx
+                var end = idx
+                var hasMathInList = routeInline[idx]
+                var cursor = idx + 1
+                while cursor < n {
+                    if inFenceFlags[cursor] { break }
+                    let trimmed = lines[cursor].trimmingCharacters(in: .whitespaces)
+                    if Self.isListItemLine(lines[cursor]) {
+                        end = cursor
+                        if routeInline[cursor] { hasMathInList = true }
+                        cursor += 1
+                    } else if trimmed.isEmpty, cursor + 1 < n, !inFenceFlags[cursor + 1], Self.isListItemLine(lines[cursor + 1]) {
+                        cursor += 1
+                    } else {
+                        break
+                    }
+                }
+                if hasMathInList {
+                    for k in start...end where !lines[k].trimmingCharacters(in: .whitespaces).isEmpty {
+                        routeInline[k] = true
+                    }
+                }
+                idx = end + 1
+            } else {
+                idx += 1
+            }
+        }
+
+        var result: [SubBlock] = []
+        var structuredBuf: [String] = []
 
         func flushStructured() {
             let joined = structuredBuf.joined(separator: "\n").trimmingCharacters(in: .newlines)
@@ -107,24 +188,12 @@ private struct MarkdownChunkWithInlineMathView: View {
             structuredBuf.removeAll()
         }
 
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let marker = trimmed.first!
-                if !inFence {
-                    inFence = true
-                    fenceChar = marker
-                } else if marker == fenceChar {
-                    inFence = false
-                }
-                structuredBuf.append(line)
-                continue
-            }
-            if !inFence && MarkdownMathParser.containsInlineMath(line) {
+        for i in 0..<n {
+            if routeInline[i] {
                 flushStructured()
-                result.append(.inlineMathLine(line))
+                result.append(.inlineMathLine(lines[i]))
             } else {
-                structuredBuf.append(line)
+                structuredBuf.append(lines[i])
             }
         }
         flushStructured()
@@ -139,44 +208,42 @@ private struct InlineMathMarkdownLineView: View {
 
     var body: some View {
         let parsed = parseLinePrefix(line)
-        let richText = buildCompositeText(parsed.content)
 
         switch parsed.kind {
         case .bullet(let indent):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text("•")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.85))
-                richText
+                buildCompositeText(parsed.content, fontSize: 13, weight: .regular)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, CGFloat(indent) * 12)
+            .padding(.leading, 8 + CGFloat(indent) * 14)
         case .numbered(let marker, let indent):
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(marker)
                     .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.primary.opacity(0.85))
-                richText
+                buildCompositeText(parsed.content, fontSize: 13, weight: .regular)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, CGFloat(indent) * 12)
+            .padding(.leading, 6 + CGFloat(indent) * 14)
         case .heading(let level):
             let size: CGFloat = level <= 2 ? 14.5 : 13.5
-            richText
-                .font(.system(size: size, weight: .semibold))
+            buildCompositeText(parsed.content, fontSize: size, weight: .semibold)
                 .padding(.top, 2)
         case .quote:
             HStack(alignment: .top, spacing: 8) {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(GlassTokens.softLilac.opacity(0.55))
                     .frame(width: 2.5)
-                richText
+                buildCompositeText(parsed.content, fontSize: 13, weight: .regular)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .paragraph:
-            richText
+            buildCompositeText(parsed.content, fontSize: 13, weight: .regular)
         }
     }
 
@@ -216,38 +283,98 @@ private struct InlineMathMarkdownLineView: View {
     }
 
     @MainActor
-    private func buildCompositeText(_ content: String) -> Text {
+    private func buildCompositeText(_ content: String, fontSize: CGFloat, weight: Font.Weight) -> Text {
         let tokens = MarkdownMathParser.parseInlineMathLine(content)
-        var composed = Text("")
+
+        // Replace each math token with a pure-ASCII alphanumeric placeholder so `AttributedString(markdown:)`
+        // parses `**...$math$...**` bold/italic spans across math boundaries without ever leaking literal `**`.
+        var mathExpressions: [String] = []
+        var markdownWithPlaceholders = ""
         for token in tokens {
             switch token {
             case .text(let str):
-                if let attr = try? AttributedString(
-                    markdown: str,
-                    options: AttributedString.MarkdownParsingOptions(
-                        interpretedSyntax: .inlineOnlyPreservingWhitespace
-                    )
-                ) {
-                    composed = composed + Text(attr)
-                } else {
-                    composed = composed + Text(str)
-                }
+                markdownWithPlaceholders.append(str)
             case .math(let latex):
-                if let rendered = InlineMathImageCache.shared.render(
-                    latex: latex,
-                    fontSize: 13.5,
-                    isDark: isDark,
-                    color: mathColor
-                ) {
-                    composed = composed + Text(Image(nsImage: rendered.image))
-                        .baselineOffset(-rendered.descent)
-                } else {
-                    composed = composed + Text(latex).italic()
-                }
+                let idx = mathExpressions.count
+                mathExpressions.append(latex)
+                markdownWithPlaceholders.append("VESPERMATHSLOT\(idx)END")
             }
         }
+
+        let parsedAttr: AttributedString
+        if let attr = try? AttributedString(
+            markdown: markdownWithPlaceholders,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            parsedAttr = attr
+        } else {
+            parsedAttr = AttributedString(markdownWithPlaceholders)
+        }
+
+        var composed = Text("")
+        for run in parsedAttr.runs {
+            let runSub = parsedAttr[run.range]
+            let rawText = String(runSub.characters)
+            guard rawText.contains("VESPERMATHSLOT") else {
+                let piece = Text(AttributedString(runSub))
+                composed = Text("\(composed)\(piece)")
+                continue
+            }
+
+            // Split the run around `VESPERMATHSLOT<n>END` placeholders while preserving its attributes.
+            var searchStart = rawText.startIndex
+            while searchStart < rawText.endIndex {
+                guard let tagRange = rawText.range(
+                    of: #"VESPERMATHSLOT(\d+)END"#,
+                    options: .regularExpression,
+                    range: searchStart..<rawText.endIndex
+                ) else {
+                    let tail = String(rawText[searchStart...])
+                    if !tail.isEmpty {
+                        var tailAttr = AttributedString(tail)
+                        tailAttr.mergeAttributes(run.attributes, mergePolicy: .keepNew)
+                        let piece = Text(tailAttr)
+                        composed = Text("\(composed)\(piece)")
+                    }
+                    break
+                }
+
+                if tagRange.lowerBound > searchStart {
+                    let prefix = String(rawText[searchStart..<tagRange.lowerBound])
+                    var prefixAttr = AttributedString(prefix)
+                    prefixAttr.mergeAttributes(run.attributes, mergePolicy: .keepNew)
+                    let piece = Text(prefixAttr)
+                    composed = Text("\(composed)\(piece)")
+                }
+
+                let tagStr = String(rawText[tagRange])
+                let numStr = tagStr
+                    .replacingOccurrences(of: "VESPERMATHSLOT", with: "")
+                    .replacingOccurrences(of: "END", with: "")
+                if let idx = Int(numStr), idx >= 0, idx < mathExpressions.count {
+                    let latex = mathExpressions[idx]
+                    if let rendered = InlineMathImageCache.shared.render(
+                        latex: latex,
+                        fontSize: fontSize + 0.5,
+                        isDark: isDark,
+                        color: mathColor
+                    ) {
+                        let mathPiece = Text(Image(nsImage: rendered.image))
+                            .baselineOffset(-rendered.descent)
+                        composed = Text("\(composed)\(mathPiece)")
+                    } else {
+                        let fallbackPiece = Text(latex).italic()
+                        composed = Text("\(composed)\(fallbackPiece)")
+                    }
+                }
+                searchStart = tagRange.upperBound
+            }
+        }
+
         return composed
-            .font(.system(size: 13))
+            .font(.system(size: fontSize, weight: weight))
             .foregroundColor(mathColor)
     }
 }
@@ -274,30 +401,54 @@ private final class InlineMathImageCache {
     }
 
     func render(latex: String, fontSize: CGFloat, isDark: Bool, color: Color) -> RenderedMath? {
-        let key = "\(isDark ? "D" : "L")|\(String(format: "%.1f", fontSize))|\(latex)" as NSString
+        let normalized = MarkdownMathParser.normalizeLatex(latex)
+        let key = "\(isDark ? "D" : "L")|\(String(format: "%.1f", fontSize))|\(normalized)" as NSString
         if let hit = cache.object(forKey: key) {
             return hit.value
         }
 
         let font = Math.Font(name: .latinModern, size: fontSize)
-        let bounds = Math.typographicBounds(for: latex, fitting: .unspecified, font: font, style: .text)
+        // Populates SwiftUIMath's DisplayProvider cache for BOTH `proposedWidth: 0` and
+        // `proposedWidth: bounds.width.halfPointRounded()` (the exact unwrapped single-line displayNode).
+        let bounds = Math.typographicBounds(for: normalized, fitting: .unspecified, font: font, style: .text)
         guard bounds.width > 0.1, (bounds.ascent + bounds.descent) > 0.1 else {
             return nil
         }
 
-        let view = Math(latex)
+        // CRITICAL: Never apply `.frame(width: ceil(bounds.width + 1))` directly to `Math(...)`!
+        // A slightly larger non-zero width misses `DisplayProvider`'s unwrapped secondaryKey and
+        // triggers `Typesetter`'s inter-atom line wrapping, slicing formulas like `x^\top M x > 0`
+        // or `M = L L^\top` in half vertically. Keeping `Math` at its natural `.fixedSize()` and
+        // adding padding OUTSIDE guarantees an exact cache hit with generous edge headroom.
+        let padH: CGFloat = 1.5
+        let padV: CGFloat = 2.0
+        let scale: CGFloat = 2.0
+        let view = Math(normalized)
             .mathFont(font)
             .mathTypesettingStyle(.text)
             .mathRenderingMode(.multicolor(base: color))
-            .frame(width: ceil(bounds.width + 1.0), height: ceil(bounds.ascent + bounds.descent + 1.0))
+            .fixedSize()
+            .padding(.horizontal, padH)
+            .padding(.vertical, padV)
 
         let renderer = ImageRenderer(content: view)
-        renderer.scale = 2.0
-        guard let img = renderer.nsImage else {
+        renderer.scale = scale
+        guard let cgImage = renderer.cgImage else {
             return nil
         }
-        img.size = CGSize(width: ceil(bounds.width + 1.0), height: ceil(bounds.ascent + bounds.descent + 1.0))
-        let result = RenderedMath(image: img, descent: bounds.descent)
+
+        var logicalWidth = CGFloat(cgImage.width) / scale
+        var logicalHeight = CGFloat(cgImage.height) / scale
+        var scaleRatio: CGFloat = 1.0
+        let maxInlineWidth: CGFloat = 335.0
+        if logicalWidth > maxInlineWidth {
+            scaleRatio = maxInlineWidth / logicalWidth
+            logicalWidth = maxInlineWidth
+            logicalHeight *= scaleRatio
+        }
+
+        let img = NSImage(cgImage: cgImage, size: CGSize(width: logicalWidth, height: logicalHeight))
+        let result = RenderedMath(image: img, descent: (bounds.descent + padV) * scaleRatio)
         cache.setObject(Box(result), forKey: key)
         return result
     }

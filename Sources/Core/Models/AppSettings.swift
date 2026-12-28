@@ -164,8 +164,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var chatBackend: ChatBackendKind
     public var antigravityBinaryPath: String
     public var antigravityModel: String
+    public var antigravityCUModel: String
     public var antigravityMode: String
     public var antigravityWorkingDirectory: String
+    public var antigravityUseLeanCUAgent: Bool
+    public var antigravityAutoApproveCU: Bool
     public var syncAgySoulCard: Bool
     public var companionMemoryEnabled: Bool
     public var companionProactivity: CompanionProactivity
@@ -181,11 +184,17 @@ public struct AppSettings: Sendable, Codable, Equatable {
     public var musicRhythmSource: MusicRhythmSource
     public var musicRhythmIntensity: Double
     public var moonDigestObsidianDirectory: String
+    public var canvasAutoClearOnExit: Bool
+    public var canvasDefaultLaserFade: Bool
+    public var canvasFollowScrollByDefault: Bool
+    public var canvasDefaultPenWidth: Double
+    public var canvasSnapshotDirectory: String
 
     public static let defaultBaseURL = "http://127.0.0.1:3000/v1"
     public static let defaultModelID = "deepseek-v4.1-flash"
     public static let defaultAntigravityBinary = "/opt/homebrew/bin/agy"
-    public static let defaultAntigravityModel = "Gemini Neon (Medium)"
+    public static let defaultAntigravityModel = "Gemini Helium (Low)"
+    public static let defaultAntigravityCUModel = "Gemini Helium (Low)"
     public static let defaultObsidianArchiveDirectory = "~/Obsidian/Note/AIcowork/Vesper归档"
     public static let defaultMoonDigestObsidianDirectory = "~/Obsidian/Note/MoonDigest"
     public static let defaultTTSVoice = "zh-CN-XiaoyiNeural"
@@ -217,8 +226,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         chatBackend: ChatBackendKind = .openAICompatible,
         antigravityBinaryPath: String = AppSettings.defaultAntigravityBinary,
         antigravityModel: String = AppSettings.defaultAntigravityModel,
+        antigravityCUModel: String = AppSettings.defaultAntigravityCUModel,
         antigravityMode: String = "auto",
         antigravityWorkingDirectory: String = "",
+        antigravityUseLeanCUAgent: Bool = true,
+        antigravityAutoApproveCU: Bool = true,
         syncAgySoulCard: Bool = true,
         companionMemoryEnabled: Bool = true,
         companionProactivity: CompanionProactivity = .occasional,
@@ -233,7 +245,12 @@ public struct AppSettings: Sendable, Codable, Equatable {
         musicRhythmEnabled: Bool = true,
         musicRhythmSource: MusicRhythmSource = .echoMusic,
         musicRhythmIntensity: Double = 1.0,
-        moonDigestObsidianDirectory: String = AppSettings.defaultMoonDigestObsidianDirectory
+        moonDigestObsidianDirectory: String = AppSettings.defaultMoonDigestObsidianDirectory,
+        canvasAutoClearOnExit: Bool = true,
+        canvasDefaultLaserFade: Bool = false,
+        canvasFollowScrollByDefault: Bool = true,
+        canvasDefaultPenWidth: Double = 3.6,
+        canvasSnapshotDirectory: String = ""
     ) {
         self.baseURL = baseURL
         self.defaultModel = defaultModel
@@ -260,8 +277,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.chatBackend = chatBackend
         self.antigravityBinaryPath = antigravityBinaryPath
         self.antigravityModel = antigravityModel
+        self.antigravityCUModel = antigravityCUModel
         self.antigravityMode = antigravityMode
         self.antigravityWorkingDirectory = antigravityWorkingDirectory
+        self.antigravityUseLeanCUAgent = antigravityUseLeanCUAgent
+        self.antigravityAutoApproveCU = antigravityAutoApproveCU
         self.syncAgySoulCard = syncAgySoulCard
         self.companionMemoryEnabled = companionMemoryEnabled
         self.companionProactivity = companionProactivity
@@ -277,6 +297,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.musicRhythmSource = musicRhythmSource
         self.musicRhythmIntensity = musicRhythmIntensity
         self.moonDigestObsidianDirectory = moonDigestObsidianDirectory
+        self.canvasAutoClearOnExit = canvasAutoClearOnExit
+        self.canvasDefaultLaserFade = canvasDefaultLaserFade
+        self.canvasFollowScrollByDefault = canvasFollowScrollByDefault
+        self.canvasDefaultPenWidth = canvasDefaultPenWidth
+        self.canvasSnapshotDirectory = canvasSnapshotDirectory
     }
 
     public init(from decoder: Decoder) throws {
@@ -306,8 +331,11 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.chatBackend = try c.decodeIfPresent(ChatBackendKind.self, forKey: .chatBackend) ?? .openAICompatible
         self.antigravityBinaryPath = try c.decodeIfPresent(String.self, forKey: .antigravityBinaryPath) ?? Self.defaultAntigravityBinary
         self.antigravityModel = try c.decodeIfPresent(String.self, forKey: .antigravityModel) ?? Self.defaultAntigravityModel
+        self.antigravityCUModel = try c.decodeIfPresent(String.self, forKey: .antigravityCUModel) ?? Self.defaultAntigravityCUModel
         self.antigravityMode = try c.decodeIfPresent(String.self, forKey: .antigravityMode) ?? "auto"
         self.antigravityWorkingDirectory = try c.decodeIfPresent(String.self, forKey: .antigravityWorkingDirectory) ?? ""
+        self.antigravityUseLeanCUAgent = try c.decodeIfPresent(Bool.self, forKey: .antigravityUseLeanCUAgent) ?? true
+        self.antigravityAutoApproveCU = try c.decodeIfPresent(Bool.self, forKey: .antigravityAutoApproveCU) ?? true
         self.syncAgySoulCard = try c.decodeIfPresent(Bool.self, forKey: .syncAgySoulCard) ?? true
         self.companionMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionMemoryEnabled) ?? true
         self.companionProactivity = try c.decodeIfPresent(CompanionProactivity.self, forKey: .companionProactivity) ?? .occasional
@@ -323,6 +351,21 @@ public struct AppSettings: Sendable, Codable, Equatable {
         self.musicRhythmSource = try c.decodeIfPresent(MusicRhythmSource.self, forKey: .musicRhythmSource) ?? .echoMusic
         self.musicRhythmIntensity = try c.decodeIfPresent(Double.self, forKey: .musicRhythmIntensity) ?? 1.0
         self.moonDigestObsidianDirectory = try c.decodeIfPresent(String.self, forKey: .moonDigestObsidianDirectory) ?? Self.defaultMoonDigestObsidianDirectory
+        self.canvasAutoClearOnExit = try c.decodeIfPresent(Bool.self, forKey: .canvasAutoClearOnExit) ?? true
+        self.canvasDefaultLaserFade = try c.decodeIfPresent(Bool.self, forKey: .canvasDefaultLaserFade) ?? false
+        self.canvasFollowScrollByDefault = try c.decodeIfPresent(Bool.self, forKey: .canvasFollowScrollByDefault) ?? true
+        self.canvasDefaultPenWidth = try c.decodeIfPresent(Double.self, forKey: .canvasDefaultPenWidth) ?? 3.6
+        self.canvasSnapshotDirectory = try c.decodeIfPresent(String.self, forKey: .canvasSnapshotDirectory) ?? ""
+    }
+
+    public var effectiveAntigravityModel: String {
+        if antigravityUseLeanCUAgent {
+            let cu = antigravityCUModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cu.isEmpty { return cu }
+            return Self.defaultAntigravityCUModel
+        }
+        let m = antigravityModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return m.isEmpty ? Self.defaultAntigravityModel : m
     }
 
     public func effectiveModel(forVision: Bool) -> String {

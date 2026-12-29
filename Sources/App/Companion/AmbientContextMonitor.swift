@@ -121,6 +121,7 @@ final class AmbientContextMonitor {
                 self?.onPeriodicCalmTick?()
             }
         }
+        timer.tolerance = 10.0
         RunLoop.main.add(timer, forMode: .common)
         calmTimer = timer
     }

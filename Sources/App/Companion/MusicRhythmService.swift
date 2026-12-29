@@ -58,6 +58,7 @@ final class MusicRhythmService {
     @ObservationIgnored private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     @ObservationIgnored private var aggregateDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     @ObservationIgnored private var ioProcID: AudioDeviceIOProcID?
+    @ObservationIgnored private var isAudioDeviceRunning: Bool = false
     @ObservationIgnored private var tappedProcessIDs: Set<AudioObjectID> = []
     @ObservationIgnored private var activeSourceMode: MusicRhythmSource?
     @ObservationIgnored private var dspBridge = ProcessTapDSPBridge()
@@ -65,6 +66,7 @@ final class MusicRhythmService {
 
     @ObservationIgnored private var tickTimer: Timer?
     @ObservationIgnored private var reconcileTimer: Timer?
+    @ObservationIgnored private var isTickAtIdleCadence: Bool = false
     @ObservationIgnored private var lastTickTime: CFTimeInterval = CACurrentMediaTime()
     @ObservationIgnored private var lastPushTime: CFTimeInterval = 0
     @ObservationIgnored private var lastDiagLogTime: CFTimeInterval = 0
@@ -162,23 +164,28 @@ final class MusicRhythmService {
 
     private func ensureReconcileTimer() {
         guard reconcileTimer == nil else { return }
-        let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.reconcilePeriodically()
             }
         }
+        timer.tolerance = 0.6
         RunLoop.main.add(timer, forMode: .common)
         reconcileTimer = timer
     }
 
-    private func ensureTickTimer() {
-        guard tickTimer == nil else { return }
+    private func ensureTickTimer(idleCadence: Bool = false) {
+        if tickTimer != nil && isTickAtIdleCadence == idleCadence { return }
+        tickTimer?.invalidate()
+        isTickAtIdleCadence = idleCadence
         lastTickTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = idleCadence ? 0.20 : (1.0 / 20.0)
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleTick()
             }
         }
+        timer.tolerance = idleCadence ? 0.04 : 0.008
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
     }
@@ -219,6 +226,20 @@ final class MusicRhythmService {
 
             let targetSet = Set(targets)
             if !forceRebuild && activeSourceMode == .echoMusic && targetSet == tappedProcessIDs && tapID != AudioObjectID(kAudioObjectUnknown) {
+                // Resume halted Core Audio IOProc immediately if EchoMusic started outputting audio again.
+                if !isAudioDeviceRunning && Self.isAnyTargetRunningOutput(targetSet, source: .echoMusic) {
+                    resumeAudioDeviceIfNeeded()
+                }
+                return
+            }
+            if !Self.isAnyTargetRunningOutput(targetSet, source: .echoMusic) {
+                // EchoMusic is open but paused/silent -> keep 0% Core Audio HAL load until playback begins.
+                if tapID != AudioObjectID(kAudioObjectUnknown) {
+                    suspendAudioDeviceForSilence()
+                }
+                tappedProcessIDs = targetSet
+                activeSourceMode = source
+                status = .listeningSilent("EchoMusic")
                 return
             }
             setupTap(for: .echoMusic, targetProcessObjects: targets)
@@ -317,6 +338,7 @@ final class MusicRhythmService {
             status = .error("音频流启动失败 (\(startStatus))")
             return
         }
+        isAudioDeviceRunning = true
 
         tappedProcessIDs = Set(targetProcessObjects)
         let label = source == .echoMusic ? "EchoMusic" : "系统音频"
@@ -325,12 +347,46 @@ final class MusicRhythmService {
         Self.logger.info("Started music rhythm tap for \(label, privacy: .public) (processes=\(targetProcessObjects.count), sr=\(Int(sampleRate)))")
     }
 
+    private func suspendAudioDeviceForSilence() {
+        if isAudioDeviceRunning,
+           let procID = ioProcID,
+           aggregateDeviceID != AudioObjectID(kAudioObjectUnknown) {
+            AudioDeviceStop(aggregateDeviceID, procID)
+            isAudioDeviceRunning = false
+        }
+        tickTimer?.invalidate()
+        tickTimer = nil
+        dspBridge.reset()
+        beatDetector.reset()
+        if lastSentWasActive {
+            lastSentWasActive = false
+            onRhythmFrame?(.idle, settingsStore.settings.musicRhythmIntensity)
+        }
+        currentFrame = .idle
+    }
+
+    private func resumeAudioDeviceIfNeeded() {
+        guard !isAudioDeviceRunning,
+              let procID = ioProcID,
+              aggregateDeviceID != AudioObjectID(kAudioObjectUnknown) else { return }
+        dspBridge.reset()
+        beatDetector.reset()
+        silentWhileAppRunningSeconds = 0
+        if AudioDeviceStart(aggregateDeviceID, procID) == noErr {
+            isAudioDeviceRunning = true
+            ensureTickTimer(idleCadence: false)
+        }
+    }
+
     private func teardownTap() {
         let aggID = aggregateDeviceID
         if let procID = ioProcID, aggID != AudioObjectID(kAudioObjectUnknown) {
-            AudioDeviceStop(aggID, procID)
+            if isAudioDeviceRunning {
+                AudioDeviceStop(aggID, procID)
+            }
             AudioDeviceDestroyIOProcID(aggID, procID)
         }
+        isAudioDeviceRunning = false
         ioProcID = nil
         if aggID != AudioObjectID(kAudioObjectUnknown) {
             AudioHardwareDestroyAggregateDevice(aggID)
@@ -381,8 +437,19 @@ final class MusicRhythmService {
         if stats.fullRMS > 0.0005 {
             nonZeroFrameEverSeen = true
             silentWhileAppRunningSeconds = 0
+            if isTickAtIdleCadence {
+                ensureTickTimer(idleCadence: false)
+            }
         } else if stats.sampleCount > 0 {
             silentWhileAppRunningSeconds += dt
+            if !isTickAtIdleCadence && silentWhileAppRunningSeconds >= 5.0 {
+                ensureTickTimer(idleCadence: true)
+            }
+            if activeSourceMode == .echoMusic && silentWhileAppRunningSeconds >= 8.0 && !Self.isAnyTargetRunningOutput(tappedProcessIDs, source: .echoMusic) {
+                suspendAudioDeviceForSilence()
+                status = .listeningSilent(sourceLabel)
+                return
+            }
         }
 
         if frame.isActive {

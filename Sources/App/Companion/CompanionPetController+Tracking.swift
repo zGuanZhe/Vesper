@@ -20,53 +20,102 @@ extension CompanionPetController {
     }
 
     func startMouseTracking() {
-        guard mousePollTimer == nil else { return }
-        // Poll NSEvent.mouseLocation at ~30Hz. Unlike NSEvent global mouseMoved monitors,
-        // NSEvent.mouseLocation works reliably across all apps without Accessibility permission.
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleMouseActivity()
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        if globalMouseMonitor == nil {
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleMouseEvent()
+                }
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        mousePollTimer = timer
-        handleMouseActivity()
+        if localMouseMonitor == nil {
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                self?.handleMouseEvent()
+                return event
+            }
+        }
+        if idlePushTimer == nil {
+            // Lightweight 5s coalesced timer for idle-tier updates & fallback proximity check (0 stationary mouse polling).
+            let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleIdleTick()
+                }
+            }
+            timer.tolerance = 1.5
+            RunLoop.main.add(timer, forMode: .common)
+            idlePushTimer = timer
+        }
+        handleMouseActivity(force: true)
     }
 
     func stopMouseTracking() {
-        mousePollTimer?.invalidate()
-        mousePollTimer = nil
+        if let monitor = globalMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalMouseMonitor = nil
+        }
+        if let monitor = localMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMouseMonitor = nil
+        }
+        idlePushTimer?.invalidate()
+        idlePushTimer = nil
         hasSentGaze = false
     }
 
-    private func handleMouseActivity() {
-        guard let panel, panel.isVisible else { return }
+    func syncStagePauseState() {
+        guard isStageBooted, let webView = panel?.webView else { return }
+        let shouldPause = isStageEffectivelyPaused
+        webView.evaluateJavaScript(
+            "window.vesperPet?.setPaused(\(shouldPause ? "true" : "false"));",
+            completionHandler: nil
+        )
+    }
+
+    private func handleMouseEvent() {
+        let now = CACurrentMediaTime()
+        // Coalesce high-frequency trackpad/mouse events to ~18Hz while keeping proximity fade instant.
+        guard now - lastMouseProcessTime >= 0.055 else {
+            updateProximityFade(for: NSEvent.mouseLocation)
+            return
+        }
+        lastMouseProcessTime = now
+        handleMouseActivity(force: false)
+    }
+
+    private func handleIdleTick() {
+        guard let panel, panel.isVisible, !isDisplayAsleep, !isScreenLocked else { return }
+        let mouse = NSEvent.mouseLocation
+        updateProximityFade(for: mouse)
+        guard isLoaded, !isFadedForMouse else { return }
+
+        let now = CACurrentMediaTime()
+        lastIdlePushTime = now
+        let anyInputType = CGEventType(rawValue: ~0)
+        let osIdle = anyInputType.map {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        } ?? .greatestFiniteMagnitude
+        let localIdle = max(0, now - lastLocalActivityTime)
+        let idle = min(osIdle, localIdle)
+        panel.webView.evaluateJavaScript(
+            String(format: "window.vesperPet?.setIdleSeconds(%.1f);", idle),
+            completionHandler: nil
+        )
+    }
+
+    private func handleMouseActivity(force: Bool) {
+        guard let panel, panel.isVisible, !isDisplayAsleep, !isScreenLocked else { return }
 
         let mouse = NSEvent.mouseLocation
         let now = CACurrentMediaTime()
-        if abs(mouse.x - lastMouseLocation.x) > 1.0 || abs(mouse.y - lastMouseLocation.y) > 1.0 {
+        let mouseMoved = abs(mouse.x - lastMouseLocation.x) > 1.0 || abs(mouse.y - lastMouseLocation.y) > 1.0
+        if mouseMoved || force {
             lastMouseLocation = mouse
             lastLocalActivityTime = now
         }
         updateProximityFade(for: mouse)
 
         guard isLoaded, !isFadedForMouse else { return }
-
-        // Push OS idle duration at ~1Hz so the stage runs restrained tiered idle life (zero permissions).
-        // Note: kCGAnyInputEventType is ~0 (UInt32.max), NOT CGEventType.null (0).
-        if now - lastIdlePushTime >= 1.0 {
-            lastIdlePushTime = now
-            let anyInputType = CGEventType(rawValue: ~0)
-            let osIdle = anyInputType.map {
-                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
-            } ?? .greatestFiniteMagnitude
-            let localIdle = max(0, now - lastLocalActivityTime)
-            let idle = min(osIdle, localIdle)
-            panel.webView.evaluateJavaScript(
-                String(format: "window.vesperPet?.setIdleSeconds(%.1f);", idle),
-                completionHandler: nil
-            )
-        }
+        guard mouseMoved || force || !hasSentGaze else { return }
 
         let screenFrame = panel.screen?.frame
             ?? NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame
@@ -91,8 +140,8 @@ extension CompanionPetController {
         let ny = max(-1.0, min(1.0, dy >= 0 ? (dy / spanUp) : (dy / spanDown)))
 
         if hasSentGaze,
-           abs(nx - lastSentGaze.x) < 0.002,
-           abs(ny - lastSentGaze.y) < 0.002 {
+           abs(nx - lastSentGaze.x) < 0.004,
+           abs(ny - lastSentGaze.y) < 0.004 {
             return
         }
         lastSentGaze = CGPoint(x: nx, y: ny)
@@ -110,6 +159,7 @@ extension CompanionPetController {
         let shouldFade = !isChatOpen && !isWhisperVisible && proximityZone.contains(mouse)
         guard shouldFade != isFadedForMouse else { return }
         isFadedForMouse = shouldFade
+        syncStagePauseState()
 
         let targetAlpha: CGFloat = shouldFade ? 0.0 : 1.0
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -129,13 +179,12 @@ extension CompanionPetController {
 
 extension CompanionPetController: WKScriptMessageHandler {
     nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any],
-              let type = body["type"] as? String else { return }
-        let expressions = body["expressions"] as? [String] ?? []
-        let errMsg = body["message"] as? String ?? ""
+        MainActor.assumeIsolated {
+            guard let body = message.body as? [String: Any],
+                  let type = body["type"] as? String else { return }
+            let expressions = body["expressions"] as? [String] ?? []
+            let errMsg = body["message"] as? String ?? ""
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
             switch type {
             case "booted":
                 self.isStageBooted = true

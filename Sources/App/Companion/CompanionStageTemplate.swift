@@ -26,7 +26,6 @@ enum CompanionStageTemplate {
           width: 100%;
           height: 100%;
           background: transparent !important;
-          filter: drop-shadow(0 0 8px rgba(192, 176, 255, 0.24));
         }
       </style>
     </head>
@@ -46,16 +45,86 @@ enum CompanionStageTemplate {
         const app = new PIXI.Application({
           resizeTo: window,
           backgroundAlpha: 0,
-          antialias: true,
+          antialias: false,
           autoDensity: true,
+          autoStart: false,
           resolution: Math.min(window.devicePixelRatio || 2, 2),
           powerPreference: "low-power"
         });
         document.body.appendChild(app.view);
 
-        if (PIXI.live2d && PIXI.live2d.Live2DModel) {
-          PIXI.live2d.Live2DModel.registerTicker(PIXI.Ticker);
+        // Shut down ALL built-in PixiJS requestAnimationFrame tickers so WebKit never spins
+        // a 120Hz ProMotion rAF loop; drive Live2D + WebGL from a single setTimeout-paced pump.
+        app.ticker.stop();
+        if (PIXI.Ticker?.shared) {
+          PIXI.Ticker.shared.autoStart = false;
+          PIXI.Ticker.shared.stop();
         }
+        if (PIXI.Ticker?.system) {
+          PIXI.Ticker.system.autoStart = false;
+          PIXI.Ticker.system.stop();
+        }
+
+        // Extreme adaptive frame-rate pump:
+        // - Deep idle (>=30s no input): ~6.7 FPS (150ms) -> 18x fewer draws & IOSurface swaps than 120Hz
+        // - Calm desktop breathing: 10 FPS (100ms) -> 12x fewer draws than 120Hz
+        // - Active tracking / speech / blink / mood: 24 FPS (41ms, classic anime cadence)
+        // - EchoMusic grooving: 24 FPS (41ms)
+        // - Faded out / hidden / occluded / screen locked / display asleep: stopped (0.0% CPU, 0 wakeups)
+        const DEEP_IDLE_INTERVAL_MS = 150;
+        const CALM_INTERVAL_MS = 100;
+        const ACTIVE_INTERVAL_MS = 41;
+        const GROOVE_INTERVAL_MS = 41;
+        let activeFpsUntil = performance.now() + 2500;
+        let isStagePaused = false;
+        let pumpTimerId = null;
+        let lastPumpAt = performance.now();
+
+        function bumpActivity(durationMs = 1200) {
+          const until = performance.now() + durationMs;
+          if (until > activeFpsUntil) activeFpsUntil = until;
+        }
+
+        function currentFrameIntervalMs(now) {
+          if (musicActive || musicActiveMix > 0.03) return GROOVE_INTERVAL_MS;
+          const wantsActive = isStreaming
+            || now < audioLipSyncUntil
+            || speechQueue.length > 0
+            || curViseme !== null
+            || nudgeType !== null
+            || blinkProgress >= 0
+            || now >= nextBlinkAt - 140
+            || activeMood !== "gentle"
+            || now < activeFpsUntil;
+          if (wantsActive) return ACTIVE_INTERVAL_MS;
+          return idleSeconds >= 30 ? DEEP_IDLE_INTERVAL_MS : CALM_INTERVAL_MS;
+        }
+
+        function scheduleNextPump(delayMs) {
+          if (isStagePaused || pumpTimerId !== null) return;
+          pumpTimerId = setTimeout(runStageFrame, delayMs);
+        }
+
+        function runStageFrame() {
+          pumpTimerId = null;
+          if (isStagePaused) return;
+          const frameStart = performance.now();
+          const dtMs = Math.min(Math.max(frameStart - lastPumpAt, 4), 100);
+          lastPumpAt = frameStart;
+
+            if (currentModel) {
+            currentModel.update(dtMs);
+          }
+          updateAccessoryOverlay(dtMs / 1000);
+          app.renderer.render(app.stage);
+
+          const elapsed = performance.now() - frameStart;
+          const target = currentFrameIntervalMs(frameStart);
+          scheduleNextPump(Math.max(8, target - elapsed));
+        }
+
+        let paramIndexCache = new Map();
+        let paramBoundsCache = new Map();
 
         let currentModel = null;
         let gazeTargetX = 0;
@@ -163,10 +232,1071 @@ enum CompanionStageTemplate {
         const musicNotesLayer = new PIXI.Container();
         app.stage.addChild(musicNotesLayer);
         const activeMusicNotes = [];
+        let musicNoteTextures = null;
         let nextMusicNoteAt = 0;
         let lastCrownStageX = 120;
         let lastCrownStageY = 95;
         let lastHeadOpeningPx = 95;
+
+        // Fast zero-allocation Live2D Cubism4 pipeline state (persistent static VBOs/VAOs,
+        // bust-up NDC culling, zero synchronous gl.getParameter stalls, zero-GC physics).
+        let fastShaderPrograms = null;
+        let activeFastPipeline = null;
+
+        function ensureFastShaders(gl) {
+          if (fastShaderPrograms && fastShaderPrograms.gl === gl) return fastShaderPrograms;
+          const compile = (type, src) => {
+            const sh = gl.createShader(type);
+            gl.shaderSource(sh, src);
+            gl.compileShader(sh);
+            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+              gl.deleteShader(sh);
+              return null;
+            }
+            return sh;
+          };
+          const build = (vsSrc, fsSrc, withAlpha) => {
+            const vs = compile(gl.VERTEX_SHADER, vsSrc);
+            const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+            if (!vs || !fs) return null;
+            const prog = gl.createProgram();
+            gl.attachShader(prog, vs);
+            gl.attachShader(prog, fs);
+            gl.bindAttribLocation(prog, 0, "a_position");
+            gl.bindAttribLocation(prog, 1, "a_texCoord");
+            if (withAlpha) gl.bindAttribLocation(prog, 2, "a_alpha");
+            gl.linkProgram(prog);
+            gl.deleteShader(vs);
+            gl.deleteShader(fs);
+            if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+              gl.deleteProgram(prog);
+              return null;
+            }
+            return {
+              program: prog,
+              uMatrix: gl.getUniformLocation(prog, "u_matrix"),
+              uClipMatrix: gl.getUniformLocation(prog, "u_clipMatrix"),
+              uBaseColor: gl.getUniformLocation(prog, "u_baseColor"),
+              uChannelFlag: gl.getUniformLocation(prog, "u_channelFlag"),
+              uMultiplyColor: gl.getUniformLocation(prog, "u_multiplyColor"),
+              uScreenColor: gl.getUniformLocation(prog, "u_screenColor"),
+              sTex0: gl.getUniformLocation(prog, "s_texture0"),
+              sTex1: gl.getUniformLocation(prog, "s_texture1")
+            };
+          };
+          const VS_MASK = "attribute vec4 a_position;attribute vec2 a_texCoord;varying vec2 v_texCoord;varying vec4 v_myPos;uniform mat4 u_clipMatrix;void main(){gl_Position=u_clipMatrix*a_position;v_myPos=gl_Position;v_texCoord=vec2(a_texCoord.x,1.0-a_texCoord.y);}";
+          const FS_MASK = "precision mediump float;varying vec2 v_texCoord;varying vec4 v_myPos;uniform vec4 u_baseColor;uniform vec4 u_channelFlag;uniform sampler2D s_texture0;void main(){float isInside=step(u_baseColor.x,v_myPos.x/v_myPos.w)*step(u_baseColor.y,v_myPos.y/v_myPos.w)*step(v_myPos.x/v_myPos.w,u_baseColor.z)*step(v_myPos.y/v_myPos.w,u_baseColor.w);gl_FragColor=u_channelFlag*texture2D(s_texture0,v_texCoord).a*isInside;}";
+          const VS_NORM = "attribute vec4 a_position;attribute vec2 a_texCoord;attribute float a_alpha;varying vec2 v_texCoord;varying float v_alpha;uniform mat4 u_matrix;void main(){gl_Position=u_matrix*a_position;v_texCoord=vec2(a_texCoord.x,1.0-a_texCoord.y);v_alpha=a_alpha;}";
+          const FS_NORM = "precision mediump float;varying vec2 v_texCoord;varying float v_alpha;uniform vec4 u_baseColor;uniform sampler2D s_texture0;uniform vec4 u_multiplyColor;uniform vec4 u_screenColor;void main(){vec4 tc=texture2D(s_texture0,v_texCoord);tc.rgb=tc.rgb*u_multiplyColor.rgb;tc.rgb=(tc.rgb+u_screenColor.rgb*tc.a)-(tc.rgb*u_screenColor.rgb);gl_FragColor=tc*(u_baseColor*v_alpha);}";
+          const VS_CLIP = "attribute vec4 a_position;attribute vec2 a_texCoord;attribute float a_alpha;varying vec2 v_texCoord;varying float v_alpha;varying vec4 v_clipPos;uniform mat4 u_matrix;uniform mat4 u_clipMatrix;void main(){gl_Position=u_matrix*a_position;v_clipPos=u_clipMatrix*a_position;v_texCoord=vec2(a_texCoord.x,1.0-a_texCoord.y);v_alpha=a_alpha;}";
+          const FS_CLIP = "precision mediump float;varying vec2 v_texCoord;varying float v_alpha;varying vec4 v_clipPos;uniform vec4 u_baseColor;uniform vec4 u_channelFlag;uniform sampler2D s_texture0;uniform sampler2D s_texture1;uniform vec4 u_multiplyColor;uniform vec4 u_screenColor;void main(){vec4 tc=texture2D(s_texture0,v_texCoord);tc.rgb=tc.rgb*u_multiplyColor.rgb;tc.rgb=(tc.rgb+u_screenColor.rgb*tc.a)-(tc.rgb*u_screenColor.rgb);vec4 col=tc*(u_baseColor*v_alpha);vec4 cm=(1.0-texture2D(s_texture1,v_clipPos.xy/v_clipPos.w))*u_channelFlag;gl_FragColor=col*(cm.r+cm.g+cm.b+cm.a);}";
+          const FS_INV  = "precision mediump float;varying vec2 v_texCoord;varying float v_alpha;varying vec4 v_clipPos;uniform vec4 u_baseColor;uniform vec4 u_channelFlag;uniform sampler2D s_texture0;uniform sampler2D s_texture1;uniform vec4 u_multiplyColor;uniform vec4 u_screenColor;void main(){vec4 tc=texture2D(s_texture0,v_texCoord);tc.rgb=tc.rgb*u_multiplyColor.rgb;tc.rgb=(tc.rgb+u_screenColor.rgb*tc.a)-(tc.rgb*u_screenColor.rgb);vec4 col=tc*(u_baseColor*v_alpha);vec4 cm=(1.0-texture2D(s_texture1,v_clipPos.xy/v_clipPos.w))*u_channelFlag;gl_FragColor=col*(1.0-(cm.r+cm.g+cm.b+cm.a));}";
+
+          const mask = build(VS_MASK, FS_MASK, false);
+          const normal = build(VS_NORM, FS_NORM, true);
+          const masked = build(VS_CLIP, FS_CLIP, true);
+          const inverted = build(VS_CLIP, FS_INV, true);
+          if (!mask || !normal || !masked || !inverted) return null;
+
+          // Bind constant sampler uniform indices once per shader program.
+          gl.useProgram(mask.program);
+          gl.uniform1i(mask.sTex0, 0);
+          gl.useProgram(normal.program);
+          gl.uniform1i(normal.sTex0, 0);
+          gl.useProgram(masked.program);
+          gl.uniform1i(masked.sTex0, 0);
+          gl.uniform1i(masked.sTex1, 1);
+          gl.useProgram(inverted.program);
+          gl.uniform1i(inverted.sTex0, 0);
+          gl.uniform1i(inverted.sTex1, 1);
+          gl.useProgram(null);
+
+          fastShaderPrograms = { gl, mask, normal, masked, inverted };
+          return fastShaderPrograms;
+        }
+
+        function disposeFastCubismPipeline() {
+          if (!activeFastPipeline) return;
+          const { gl, drawables, batch } = activeFastPipeline;
+          if (gl && drawables) {
+            const hasVAO = typeof gl.deleteVertexArray === "function";
+            for (let i = 0; i < drawables.length; i++) {
+              const entry = drawables[i];
+              if (!entry) continue;
+              if (hasVAO && entry.vao) gl.deleteVertexArray(entry.vao);
+              if (entry.posBuf) gl.deleteBuffer(entry.posBuf);
+              if (entry.uvBuf) gl.deleteBuffer(entry.uvBuf);
+              if (entry.idxBuf) gl.deleteBuffer(entry.idxBuf);
+            }
+            if (batch) {
+              if (hasVAO && batch.vao) gl.deleteVertexArray(batch.vao);
+              if (batch.vbo) gl.deleteBuffer(batch.vbo);
+              if (batch.ibo) gl.deleteBuffer(batch.ibo);
+            }
+          }
+          activeFastPipeline = null;
+        }
+
+        // Replaces Cubism4 SDK's GC-heavy physics evaluator (27k+ Array.slice & 21k+ Float32Array.slice/sec)
+        // with a mathematically identical, zero-allocation scalar implementation.
+        function patchFastPhysics(physics, coreModel) {
+          if (!physics || !physics._physicsRig) return;
+          const rig = physics._physicsRig;
+          const subRigCount = rig.subRigCount | 0;
+          if (subRigCount <= 0) return;
+
+          const settings = rig.settings;
+          const allInputs = rig.inputs;
+          const allOutputs = rig.outputs;
+          const allParticles = rig.particles;
+          const prevOuts = physics._previousRigOutputs;
+          const curOuts = physics._currentRigOutputs;
+
+          // Resolve all parameter indices once up front and flatten particle scalar arrays.
+          const totalParticles = allParticles.length;
+          const px = new Float64Array(totalParticles);
+          const py = new Float64Array(totalParticles);
+          const lpx = new Float64Array(totalParticles);
+          const lpy = new Float64Array(totalParticles);
+          const vx = new Float64Array(totalParticles);
+          const vy = new Float64Array(totalParticles);
+          const lgx = new Float64Array(totalParticles);
+          const lgy = new Float64Array(totalParticles);
+          const pMob = new Float64Array(totalParticles);
+          const pDel = new Float64Array(totalParticles);
+          const pAcc = new Float64Array(totalParticles);
+          const pRad = new Float64Array(totalParticles);
+
+          for (let i = 0; i < totalParticles; i++) {
+            const p = allParticles[i];
+            px[i] = p.position ? p.position.x : 0;
+            py[i] = p.position ? p.position.y : 0;
+            lpx[i] = p.lastPosition ? p.lastPosition.x : px[i];
+            lpy[i] = p.lastPosition ? p.lastPosition.y : py[i];
+            vx[i] = p.velocity ? p.velocity.x : 0;
+            vy[i] = p.velocity ? p.velocity.y : 0;
+            lgx[i] = p.lastGravity ? p.lastGravity.x : 0;
+            lgy[i] = p.lastGravity ? p.lastGravity.y : 1;
+            pMob[i] = p.mobility;
+            pDel[i] = p.delay;
+            pAcc[i] = p.acceleration;
+            pRad[i] = p.radius;
+          }
+
+          for (let i = 0; i < allInputs.length; i++) {
+            const inp = allInputs[i];
+            if (inp.sourceParameterIndex === -1 && inp.source?.id) {
+              inp.sourceParameterIndex = coreModel.getParameterIndex(inp.source.id);
+            }
+          }
+          for (let i = 0; i < allOutputs.length; i++) {
+            const out = allOutputs[i];
+            if (out.destinationParameterIndex === -1 && out.destination?.id) {
+              out.destinationParameterIndex = coreModel.getParameterIndex(out.destination.id);
+            }
+          }
+
+          const DEG2RAD = Math.PI / 180;
+          const TWO_PI = Math.PI * 2;
+          function normParam(val, minV, maxV, normMin, normMax, normDef, reflect) {
+            const hi = maxV > minV ? maxV : minV;
+            const lo = minV < maxV ? minV : maxV;
+            const clamped = val > hi ? hi : (val < lo ? lo : val);
+            const mid = lo + (hi - lo) * 0.5;
+            const d = clamped - mid;
+            let res;
+            if (d > 0) {
+              const span = hi - mid;
+              res = span !== 0 ? d * ((normMax - normDef) / span) + normDef : normDef;
+            } else if (d < 0) {
+              const span = lo - mid;
+              res = span !== 0 ? d * ((normMin - normDef) / span) + normDef : normDef;
+            } else {
+              res = normDef;
+            }
+            return reflect ? res : -res;
+          }
+
+          function dirToRad(ax, ay, bx, by) {
+            let r = Math.atan2(by, bx) - Math.atan2(ay, ax);
+            if (r < -Math.PI) r += TWO_PI;
+            else if (r > Math.PI) r -= TWO_PI;
+            return r;
+          }
+
+          physics.evaluate = function fastPhysicsEvaluate(model, deltaTime) {
+            if (deltaTime <= 0) return;
+            this._currentRemainTime += deltaTime;
+            if (this._currentRemainTime > 5) this._currentRemainTime = 0;
+
+            const params = model.getModel().parameters;
+            const values = params.values;
+            const maxVals = params.maximumValues;
+            const minVals = params.minimumValues;
+            const paramCount = values.length;
+
+            let caches = this._parameterCaches;
+            if (!caches || caches.length < paramCount) {
+              caches = new Float32Array(paramCount);
+              this._parameterCaches = caches;
+            }
+            let inCaches = this._parameterInputCaches;
+            if (!inCaches || inCaches.length < paramCount) {
+              inCaches = new Float32Array(paramCount);
+              for (let k = 0; k < paramCount; k++) inCaches[k] = values[k];
+              this._parameterInputCaches = inCaches;
+            }
+
+            const stepDt = rig.fps > 0 ? (1 / rig.fps) : deltaTime;
+            const windX = this._options.wind.x;
+            const windY = this._options.wind.y;
+            const gravX = this._options.gravity.x;
+            const gravY = this._options.gravity.y;
+
+            let subSteps = 0;
+            while (this._currentRemainTime >= stepDt) {
+              if (++subSteps > 12) {
+                this._currentRemainTime = 0;
+                break;
+              }
+              for (let s = 0; s < subRigCount; s++) {
+                const oc = settings[s].outputCount;
+                const prevArr = prevOuts[s].outputs;
+                const curArr = curOuts[s].outputs;
+                for (let e = 0; e < oc; e++) prevArr[e] = curArr[e];
+              }
+
+              const weight = stepDt / this._currentRemainTime;
+              const invWeight = 1 - weight;
+              for (let k = 0; k < paramCount; k++) {
+                const blended = inCaches[k] * invWeight + values[k] * weight;
+                caches[k] = blended;
+                inCaches[k] = blended;
+              }
+
+              for (let s = 0; s < subRigCount; s++) {
+                const st = settings[s];
+                const np = st.normalizationPosition;
+                const na = st.normalizationAngle;
+                const baseIn = st.baseInputIndex;
+                const inCount = st.inputCount;
+                let tx = 0;
+                let ty = 0;
+                let ang = 0;
+
+                for (let e = 0; e < inCount; e++) {
+                  const inp = allInputs[baseIn + e];
+                  const idx = inp.sourceParameterIndex;
+                  if (idx < 0) continue;
+                  const w = inp.weight * 0.01;
+                  const t = inp.type;
+                  if (t === 0) {
+                    tx += normParam(caches[idx], minVals[idx], maxVals[idx], np.minimum, np.maximum, np.defalut, inp.reflect) * w;
+                  } else if (t === 1) {
+                    ty += normParam(caches[idx], minVals[idx], maxVals[idx], np.minimum, np.maximum, np.defalut, inp.reflect) * w;
+                  } else {
+                    ang += normParam(caches[idx], minVals[idx], maxVals[idx], na.minimum, na.maximum, na.defalut, inp.reflect) * w;
+                  }
+                }
+
+                const radNeg = -ang * DEG2RAD;
+                const cNeg = Math.cos(radNeg);
+                const sNeg = Math.sin(radNeg);
+                tx = tx * cNeg - ty * sNeg;
+                ty = tx * sNeg + ty * cNeg;
+
+                // Zero-allocation scalar equivalent of CubismPhysics Dt(..., airResistance = 5).
+                const baseP = st.baseParticleIndex;
+                const pCount = st.particleCount;
+                const thresh = 0.001 * np.maximum;
+                px[baseP] = tx;
+                py[baseP] = ty;
+
+                const dirRad = ang * DEG2RAD;
+                let dx = Math.sin(dirRad);
+                let dy = Math.cos(dirRad);
+                const dLen = Math.hypot(dx, dy);
+                if (dLen > 0) { dx /= dLen; dy /= dLen; }
+
+                for (let y = 1; y < pCount; y++) {
+                  const pi = baseP + y;
+                  const prevI = pi - 1;
+                  const acc = pAcc[pi];
+                  const fx = dx * acc + windX;
+                  const fy = dy * acc + windY;
+                  const curX = px[pi];
+                  const curY = py[pi];
+                  lpx[pi] = curX;
+                  lpy[pi] = curY;
+
+                  const delayScale = pDel[pi] * stepDt * 30;
+                  let rx = curX - px[prevI];
+                  let ry = curY - py[prevI];
+                  const u = dirToRad(lgx[pi], lgy[pi], dx, dy) * 0.2;
+                  const cu = Math.cos(u);
+                  const su = Math.sin(u);
+                  rx = cu * rx - ry * su;
+                  ry = su * rx + ry * cu;
+
+                  let nx = px[prevI] + rx + vx[pi] * delayScale + fx * delayScale * delayScale;
+                  let ny = py[prevI] + ry + vy[pi] * delayScale + fy * delayScale * delayScale;
+
+                  let sx = nx - px[prevI];
+                  let sy = ny - py[prevI];
+                  const sLen = Math.hypot(sx, sy);
+                  if (sLen > 0) {
+                    const invS = pRad[pi] / sLen;
+                    nx = px[prevI] + sx * invS;
+                    ny = py[prevI] + sy * invS;
+                  }
+                  if (Math.abs(nx) < thresh) nx = 0;
+
+                  px[pi] = nx;
+                  py[pi] = ny;
+                  if (delayScale !== 0) {
+                    const invH = pMob[pi] / delayScale;
+                    vx[pi] = (nx - lpx[pi]) * invH;
+                    vy[pi] = (ny - lpy[pi]) * invH;
+                  }
+                  lgx[pi] = dx;
+                  lgy[pi] = dy;
+                }
+
+                const baseOut = st.baseOutputIndex;
+                const outCount = st.outputCount;
+                const curArr = curOuts[s].outputs;
+                for (let e = 0; e < outCount; e++) {
+                  const out = allOutputs[baseOut + e];
+                  const vi = out.vertexIndex;
+                  const destIdx = out.destinationParameterIndex;
+                  if (destIdx < 0 || vi < 1 || vi >= pCount) continue;
+
+                  const pi = baseP + vi;
+                  const rx = px[pi] - px[pi - 1];
+                  const ry = py[pi] - py[pi - 1];
+                  let outVal;
+                  let scale;
+                  const ot = out.type;
+                  if (ot === 0) {
+                    outVal = out.reflect ? -rx : rx;
+                    scale = out.translationScale.x;
+                  } else if (ot === 1) {
+                    outVal = out.reflect ? -ry : ry;
+                    scale = out.translationScale.y;
+                  } else {
+                    const pdx = vi >= 2 ? (px[pi - 1] - px[pi - 2]) : -gravX;
+                    const pdy = vi >= 2 ? (py[pi - 1] - py[pi - 2]) : -gravY;
+                    outVal = dirToRad(pdx, pdy, rx, ry);
+                    if (out.reflect) outVal = -outVal;
+                    scale = out.angleScale;
+                  }
+                  curArr[e] = outVal;
+
+                  let scaled = outVal * scale;
+                  const lo = minVals[destIdx];
+                  const hi = maxVals[destIdx];
+                  if (scaled < lo) scaled = lo;
+                  else if (scaled > hi) scaled = hi;
+                  const ow = out.weight * 0.01;
+                  caches[destIdx] = ow >= 1 ? scaled : (caches[destIdx] * (1 - ow) + scaled * ow);
+                }
+              }
+              this._currentRemainTime -= stepDt;
+            }
+
+            // Direct zero-allocation output interpolation back into model parameter values.
+            const alpha = this._currentRemainTime / stepDt;
+            const invAlpha = 1 - alpha;
+            for (let s = 0; s < subRigCount; s++) {
+              const st = settings[s];
+              const baseOut = st.baseOutputIndex;
+              const outCount = st.outputCount;
+              const prevArr = prevOuts[s].outputs;
+              const curArr = curOuts[s].outputs;
+              for (let e = 0; e < outCount; e++) {
+                const out = allOutputs[baseOut + e];
+                const destIdx = out.destinationParameterIndex;
+                if (destIdx < 0) continue;
+                const interpVal = prevArr[e] * invAlpha + curArr[e] * alpha;
+                const ot = out.type;
+                const scale = ot === 0 ? out.translationScale.x : (ot === 1 ? out.translationScale.y : out.angleScale);
+                let scaled = interpVal * scale;
+                const lo = minVals[destIdx];
+                const hi = maxVals[destIdx];
+                if (scaled < lo) scaled = lo;
+                else if (scaled > hi) scaled = hi;
+                const ow = out.weight * 0.01;
+                values[destIdx] = ow >= 1 ? scaled : (values[destIdx] * (1 - ow) + scaled * ow);
+              }
+            }
+          };
+        }
+
+        // Replaces Cubism4 WebGL renderer's per-drawable bufferData/useProgram(null)/saveProfile IPC storms
+        // with persistent static VBOs/VAOs, bust-up NDC culling, and deduplicated WebGL state tracking.
+        function patchFastRenderer(model) {
+          const internal = model?.internalModel;
+          const renderer = internal?.renderer;
+          const coreModel = internal?.coreModel;
+          const gl = app.renderer?.gl;
+          if (!renderer || !coreModel || !gl) return;
+
+          const shaders = ensureFastShaders(gl);
+          if (!shaders) return;
+
+          const rawDrawables = coreModel.getModel()?.drawables;
+          if (!rawDrawables) return;
+
+          const drawableCount = rawDrawables.count | 0;
+          const hasVAO = typeof gl.createVertexArray === "function";
+          const drawableCache = new Array(drawableCount);
+          const posDirty = new Uint8Array(drawableCount);
+          posDirty.fill(1);
+          const aabbInit = new Uint8Array(drawableCount);
+          const minXs = new Float32Array(drawableCount);
+          const maxXs = new Float32Array(drawableCount);
+          const minYs = new Float32Array(drawableCount);
+          const maxYs = new Float32Array(drawableCount);
+          const visibleOnScreen = new Uint8Array(drawableCount);
+          const activeMaskContexts = [];
+          const sortedIndices = new Int32Array(drawableCount);
+
+          // Single streaming interleaved VBO/IBO/VAO for batched main-pass rendering
+          // (merges ~200 separate drawElements & bufferSubData IPC calls into ~10-20 batched draws).
+          let batchVertCap = 24576;
+          let batchIdxCap = 98304;
+          let batchVerts = new Float32Array(batchVertCap * 5);
+          let batchIndices = new Uint16Array(batchIdxCap);
+          const batchVbo = gl.createBuffer();
+          const batchIbo = gl.createBuffer();
+          const batchVao = hasVAO ? gl.createVertexArray() : null;
+          if (batchVao) gl.bindVertexArray(batchVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, batchVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, batchVerts.byteLength, gl.STREAM_DRAW);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, batchIbo);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, batchIndices.byteLength, gl.STREAM_DRAW);
+          if (batchVao) gl.bindVertexArray(null);
+          const drawCmds = [];
+
+          activeFastPipeline = { gl, drawables: drawableCache, batch: { vao: batchVao, vbo: batchVbo, ibo: batchIbo } };
+
+          function getOrCreateEntry(d) {
+            let entry = drawableCache[d];
+            if (entry) return entry;
+            const verts = rawDrawables.vertexPositions[d];
+            const uvs = rawDrawables.vertexUvs[d];
+            const indices = rawDrawables.indices[d];
+
+            const posBuf = gl.createBuffer();
+            const uvBuf = gl.createBuffer();
+            const idxBuf = gl.createBuffer();
+            const vao = hasVAO ? gl.createVertexArray() : null;
+
+            if (vao) gl.bindVertexArray(vao);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+            if (vao) gl.bindVertexArray(null);
+
+            entry = { posBuf, uvBuf, idxBuf, vao, posBytes: verts.byteLength };
+            drawableCache[d] = entry;
+            posDirty[d] = 0;
+            return entry;
+          }
+
+          function bindDrawableGeometry(d, entry) {
+            if (entry.vao) {
+              gl.bindVertexArray(entry.vao);
+              if (posDirty[d]) {
+                const verts = rawDrawables.vertexPositions[d];
+                gl.bindBuffer(gl.ARRAY_BUFFER, entry.posBuf);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts);
+                posDirty[d] = 0;
+              }
+            } else {
+              gl.bindBuffer(gl.ARRAY_BUFFER, entry.posBuf);
+              if (posDirty[d]) {
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, rawDrawables.vertexPositions[d]);
+                posDirty[d] = 0;
+              }
+              gl.enableVertexAttribArray(0);
+              gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+              gl.bindBuffer(gl.ARRAY_BUFFER, entry.uvBuf);
+              gl.enableVertexAttribArray(1);
+              gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.idxBuf);
+            }
+          }
+
+          function layoutActiveMasks(cm, list) {
+            const count = list.length;
+            const texCount = cm._renderTextureCount || 1;
+            const maxPerChan = texCount <= 1 ? 9 : 8;
+            const maxTotal = texCount <= 1 ? 36 : 32 * texCount;
+            if (count <= 0 || count > maxTotal) {
+              for (let i = 0; i < count; i++) {
+                const c = list[i];
+                c._layoutChannelNo = 0;
+                c._layoutBounds.x = 0;
+                c._layoutBounds.y = 0;
+                c._layoutBounds.width = 1;
+                c._layoutBounds.height = 1;
+                c._bufferIndex = 0;
+              }
+              return;
+            }
+            const div = Math.floor(count / texCount);
+            const mod = count % texCount;
+            const basePerCh = Math.floor(div / 4);
+            const remCh = div % 4;
+            let cursor = 0;
+            for (let t = 0; t < texCount; t++) {
+              for (let ch = 0; ch < 4; ch++) {
+                let u = basePerCh + (ch < remCh ? 1 : 0);
+                if (u < maxPerChan && ch === (remCh + 1 >= 4 ? 0 : remCh + 1) && t < mod) {
+                  u += 1;
+                }
+                if (u === 0) continue;
+                if (u === 1) {
+                  const c = list[cursor++];
+                  c._layoutChannelNo = ch;
+                  c._bufferIndex = t;
+                  c._layoutBounds.x = 0;
+                  c._layoutBounds.y = 0;
+                  c._layoutBounds.width = 1;
+                  c._layoutBounds.height = 1;
+                } else if (u === 2) {
+                  for (let k = 0; k < u; k++) {
+                    const c = list[cursor++];
+                    c._layoutChannelNo = ch;
+                    c._bufferIndex = t;
+                    c._layoutBounds.x = 0.5 * (k % 2);
+                    c._layoutBounds.y = 0;
+                    c._layoutBounds.width = 0.5;
+                    c._layoutBounds.height = 1;
+                  }
+                } else if (u <= 4) {
+                  for (let k = 0; k < u; k++) {
+                    const c = list[cursor++];
+                    c._layoutChannelNo = ch;
+                    c._bufferIndex = t;
+                    c._layoutBounds.x = 0.5 * (k % 2);
+                    c._layoutBounds.y = 0.5 * Math.floor(k / 2);
+                    c._layoutBounds.width = 0.5;
+                    c._layoutBounds.height = 0.5;
+                  }
+                } else {
+                  const inv3 = 1 / 3;
+                  for (let k = 0; k < u; k++) {
+                    const c = list[cursor++];
+                    c._layoutChannelNo = ch;
+                    c._bufferIndex = t;
+                    c._layoutBounds.x = inv3 * (k % 3);
+                    c._layoutBounds.y = inv3 * Math.floor(k / 3);
+                    c._layoutBounds.width = inv3;
+                    c._layoutBounds.height = inv3;
+                  }
+                }
+              }
+            }
+          }
+
+          // Eliminate the 23 synchronous gl.getParameter() IPC stalls per frame.
+          renderer.saveProfile = function () {};
+          renderer.restoreProfile = function () {
+            if (hasVAO) {
+              gl.bindVertexArray(null);
+            } else {
+              gl.disableVertexAttribArray(2);
+            }
+            gl.useProgram(null);
+            gl.bindBuffer(gl.ARRAY_BUFFER, null);
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.disable(gl.CULL_FACE);
+            gl.frontFace(gl.CCW);
+            gl.colorMask(true, true, true, true);
+            if (app.renderer.shader) app.renderer.shader.reset();
+            if (app.renderer.geometry) app.renderer.geometry.reset();
+          };
+
+          // Override internalModel.draw(gl) to avoid the synchronous gl.getParameter(FRAMEBUFFER_BINDING) call.
+          let targetFbo = null;
+          let targetVp = [0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight];
+          internal.draw = function fastInternalDraw(ctxGl) {
+            const e = this.drawingMatrix;
+            const mvp = renderer._mvpMatrix4x4.getArray();
+            mvp[0] = e.a;  mvp[1] = e.b;  mvp[2] = 0; mvp[3] = 0;
+            mvp[4] = -e.c; mvp[5] = -e.d; mvp[6] = 0; mvp[7] = 0;
+            mvp[8] = 0;    mvp[9] = 0;    mvp[10] = 1; mvp[11] = 0;
+            mvp[12] = e.tx; mvp[13] = e.ty; mvp[14] = 0; mvp[15] = 1;
+            const curFboObj = app.renderer.framebuffer?.current;
+            targetFbo = curFboObj?.glFramebuffers?.[app.renderer.CONTEXT_UID]?.framebuffer || null;
+            targetVp = this.viewport || [0, 0, ctxGl.drawingBufferWidth, ctxGl.drawingBufferHeight];
+            renderer.setRenderState(targetFbo, targetVp);
+            renderer.drawModel();
+          };
+
+          let prevActiveMaskCount = -1;
+
+          renderer.doDrawModel = function fastDoDrawModel() {
+            const mvp = this._mvpMatrix4x4.getArray();
+            const m0 = mvp[0], m1 = mvp[1], m4 = mvp[4], m5 = mvp[5], m12 = mvp[12], m13 = mvp[13];
+            const dynFlags = rawDrawables.dynamicFlags;
+            const constFlags = rawDrawables.constantFlags;
+            const opacities = rawDrawables.opacities;
+            const indexCounts = rawDrawables.indexCounts;
+            const vertexCounts = rawDrawables.vertexCounts;
+            const texIndices = rawDrawables.textureIndices;
+            const mulColors = rawDrawables.multiplyColors;
+            const scrColors = rawDrawables.screenColors;
+            const renderOrders = rawDrawables.renderOrders;
+            const textures = this._textures;
+            const cm = this._clippingManager;
+            const drawMasks = cm ? cm.getClippingContextListForDraw() : null;
+
+            // 1. Update dirty flags, per-drawable model-space AABBs, bust-up NDC visibility, and render order.
+            const NDC_LIMIT = 1.18;
+            for (let d = 0; d < drawableCount; d++) {
+              sortedIndices[renderOrders[d]] = d;
+              const df = dynFlags[d];
+              const moved = (df & 32) !== 0;
+              if (moved) posDirty[d] = 1;
+
+              if ((df & 1) === 0 || opacities[d] <= 0.001 || indexCounts[d] <= 0) {
+                visibleOnScreen[d] = 0;
+                continue;
+              }
+
+              if (moved || aabbInit[d] === 0) {
+                const verts = rawDrawables.vertexPositions[d];
+                const len2 = (vertexCounts[d] | 0) * 2;
+                let lx = Infinity, hx = -Infinity, ly = Infinity, hy = -Infinity;
+                for (let k = 0; k < len2; k += 2) {
+                  const vx = verts[k];
+                  const vy = verts[k + 1];
+                  if (vx < lx) lx = vx;
+                  if (vx > hx) hx = vx;
+                  if (vy < ly) ly = vy;
+                  if (vy > hy) hy = vy;
+                }
+                minXs[d] = lx; maxXs[d] = hx; minYs[d] = ly; maxYs[d] = hy;
+                aabbInit[d] = 1;
+              }
+
+              const lx = minXs[d], hx = maxXs[d], ly = minYs[d], hy = maxYs[d];
+              // Project AABB to NDC (exact even under arbitrary affine transforms).
+              const x0 = m0 * lx, x1 = m0 * hx;
+              const y0 = m4 * ly, y1 = m4 * hy;
+              const ndcMinX = (x0 < x1 ? x0 : x1) + (y0 < y1 ? y0 : y1) + m12;
+              const ndcMaxX = (x0 > x1 ? x0 : x1) + (y0 > y1 ? y0 : y1) + m12;
+              const u0 = m1 * lx, u1 = m1 * hx;
+              const v0 = m5 * ly, v1 = m5 * hy;
+              const ndcMinY = (u0 < u1 ? u0 : u1) + (v0 < v1 ? v0 : v1) + m13;
+              const ndcMaxY = (u0 > u1 ? u0 : u1) + (v0 > v1 ? v0 : v1) + m13;
+
+              visibleOnScreen[d] = (ndcMaxX >= -NDC_LIMIT && ndcMinX <= NDC_LIMIT && ndcMaxY >= -NDC_LIMIT && ndcMinY <= NDC_LIMIT) ? 1 : 0;
+            }
+
+            gl.disable(gl.SCISSOR_TEST);
+            gl.disable(gl.STENCIL_TEST);
+            gl.disable(gl.DEPTH_TEST);
+            gl.enable(gl.BLEND);
+            gl.colorMask(true, true, true, true);
+            gl.frontFace(gl.CCW);
+
+            let curProg = null;
+            let curTex0 = null;
+            let curTex1 = null;
+            let curCull = -1;
+            let curBlend = -1;
+
+            // 2. Render ONLY on-screen active clipping masks into the 256x256 FBO.
+            if (cm && !this.isUsingHighPrecisionMask()) {
+              cm._currentFrameNo++;
+              activeMaskContexts.length = 0;
+              const maskList = cm._clippingContextListForMask;
+              let anyMaskChanged = false;
+
+              for (let i = 0; i < maskList.length; i++) {
+                const ctx = maskList[i];
+                const clippedList = ctx._clippedDrawableIndexList;
+                let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+                let hasVisibleClipped = false;
+                for (let k = 0; k < clippedList.length; k++) {
+                  const cd = clippedList[k];
+                  if (visibleOnScreen[cd] === 0) continue;
+                  hasVisibleClipped = true;
+                  if (minXs[cd] < bx0) bx0 = minXs[cd];
+                  if (minYs[cd] < by0) by0 = minYs[cd];
+                  if (maxXs[cd] > bx1) bx1 = maxXs[cd];
+                  if (maxYs[cd] > by1) by1 = maxYs[cd];
+                }
+                if (hasVisibleClipped) {
+                  ctx._isUsing = true;
+                  const newW = bx1 - bx0;
+                  const newH = by1 - by0;
+                  const r = ctx._allClippedDrawRect;
+                  if (Math.abs(r.x - bx0) > 1e-4 || Math.abs(r.y - by0) > 1e-4 || Math.abs(r.width - newW) > 1e-4 || Math.abs(r.height - newH) > 1e-4) {
+                    anyMaskChanged = true;
+                  }
+                  r.x = bx0;
+                  r.y = by0;
+                  r.width = newW;
+                  r.height = newH;
+                  activeMaskContexts.push(ctx);
+                  if (!anyMaskChanged) {
+                    const idList = ctx._clippingIdList;
+                    for (let r = 0; r < ctx._clippingIdCount; r++) {
+                      if ((dynFlags[idList[r]] & 32) !== 0) {
+                        anyMaskChanged = true;
+                        break;
+                      }
+                    }
+                  }
+                } else {
+                  ctx._isUsing = false;
+                }
+              }
+
+              const activeCount = activeMaskContexts.length;
+              if (activeCount > 0) {
+                layoutActiveMasks(cm, activeMaskContexts);
+                const forceRedrawMasks = anyMaskChanged || (activeCount !== prevActiveMaskCount);
+                prevActiveMaskCount = activeCount;
+
+                const maskSize = cm._clippingMaskBufferSize;
+                const fbos = cm.getMaskRenderTexture();
+                const tmpRect = cm._tmpBoundsOnModel;
+                const tmpMat = cm._tmpMatrix;
+
+                let boundMaskFbo = null;
+                const clearedFbo = [];
+
+                for (let i = 0; i < activeCount; i++) {
+                  const ctx = activeMaskContexts[i];
+                  const r = ctx._allClippedDrawRect;
+                  const lb = ctx._layoutBounds;
+                  tmpRect.setRect(r);
+                  tmpRect.expand(r.width * 0.05, r.height * 0.05);
+                  const sx = tmpRect.width > 1e-6 ? (lb.width / tmpRect.width) : 1;
+                  const sy = tmpRect.height > 1e-6 ? (lb.height / tmpRect.height) : 1;
+
+                  tmpMat.loadIdentity();
+                  tmpMat.translateRelative(-1, -1);
+                  tmpMat.scaleRelative(2, 2);
+                  tmpMat.translateRelative(lb.x, lb.y);
+                  tmpMat.scaleRelative(sx, sy);
+                  tmpMat.translateRelative(-tmpRect.x, -tmpRect.y);
+                  ctx._matrixForMask.setMatrix(tmpMat.getArray());
+
+                  tmpMat.loadIdentity();
+                  tmpMat.translateRelative(lb.x, lb.y);
+                  tmpMat.scaleRelative(sx, sy);
+                  tmpMat.translateRelative(-tmpRect.x, -tmpRect.y);
+                  ctx._matrixForDraw.setMatrix(tmpMat.getArray());
+
+                  if (!forceRedrawMasks) continue;
+
+                  const fboIdx = ctx._bufferIndex;
+                  const fbo = fbos[fboIdx];
+                  if (boundMaskFbo !== fbo) {
+                    if (boundMaskFbo === null) {
+                      gl.viewport(0, 0, maskSize, maskSize);
+                    }
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+                    boundMaskFbo = fbo;
+                  }
+                  if (!clearedFbo[fboIdx]) {
+                    gl.clearColor(1, 1, 1, 1);
+                    gl.clear(gl.COLOR_BUFFER_BIT);
+                    clearedFbo[fboIdx] = true;
+                  }
+
+                  const sh = shaders.mask;
+                  if (curProg !== sh.program) {
+                    gl.useProgram(sh.program);
+                    curProg = sh.program;
+                  }
+                  if (curBlend !== 3) {
+                    gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_COLOR, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+                    curBlend = 3;
+                  }
+                  const chCol = cm.getChannelFlagAsColor(ctx._layoutChannelNo);
+                  gl.uniform4f(sh.uChannelFlag, chCol.R, chCol.G, chCol.B, chCol.A);
+                  gl.uniformMatrix4fv(sh.uClipMatrix, false, ctx._matrixForMask.getArray());
+                  gl.uniform4f(sh.uBaseColor, 2 * lb.x - 1, 2 * lb.y - 1, 2 * lb.getRight() - 1, 2 * lb.getBottom() - 1);
+
+                  const idList = ctx._clippingIdList;
+                  for (let k = 0; k < ctx._clippingIdCount; k++) {
+                    const md = idList[k];
+                    const idxCount = indexCounts[md];
+                    if (idxCount <= 0) continue;
+                    const wantCull = (constFlags[md] & 4) === 0 ? 1 : 0;
+                    if (wantCull !== curCull) {
+                      wantCull ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE);
+                      curCull = wantCull;
+                    }
+                    const tex = textures[texIndices[md]] || null;
+                    if (tex !== curTex0) {
+                      gl.activeTexture(gl.TEXTURE0);
+                      gl.bindTexture(gl.TEXTURE_2D, tex);
+                      curTex0 = tex;
+                    }
+                    const entry = getOrCreateEntry(md);
+                    bindDrawableGeometry(md, entry);
+                    gl.drawElements(gl.TRIANGLES, idxCount, gl.UNSIGNED_SHORT, 0);
+                  }
+                }
+
+                if (boundMaskFbo !== null) {
+                  gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+                  gl.viewport(targetVp[0], targetVp[1], targetVp[2], targetVp[3]);
+                }
+              } else {
+                prevActiveMaskCount = 0;
+              }
+            }
+
+            // 3. Main bust-up visible drawable pass with streaming draw-call batching.
+            const modelCol = this._modelColor;
+            const premul = this._isPremultipliedAlpha;
+            const bA = modelCol.A;
+            const bR = premul ? modelCol.R * bA : modelCol.R;
+            const bG = premul ? modelCol.G * bA : modelCol.G;
+            const bB = premul ? modelCol.B * bA : modelCol.B;
+            const maskColorBuffers = cm ? cm.getColorBuffer() : null;
+            const shaderArr = [shaders.normal, shaders.masked, shaders.inverted];
+            let mvpSent = [false, false, false];
+            let lastMaskCtx = null;
+            let lastMulR = NaN, lastMulG = NaN, lastMulB = NaN, lastMulA = NaN;
+            let lastScrR = NaN, lastScrG = NaN, lastScrB = NaN, lastScrA = NaN;
+
+            let vCount = 0;
+            let iCount = 0;
+            let cmdCount = 0;
+
+            function flushMainBatch() {
+              if (cmdCount === 0) return;
+              if (batchVao) {
+                gl.bindVertexArray(batchVao);
+                gl.bindBuffer(gl.ARRAY_BUFFER, batchVbo);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, batchVerts.subarray(0, vCount * 5));
+                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, batchIbo);
+                gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, batchIndices.subarray(0, iCount));
+              } else {
+                gl.bindBuffer(gl.ARRAY_BUFFER, batchVbo);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, batchVerts.subarray(0, vCount * 5));
+                gl.enableVertexAttribArray(0);
+                gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+                gl.enableVertexAttribArray(1);
+                gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
+                gl.enableVertexAttribArray(2);
+                gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, batchIbo);
+                gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, batchIndices.subarray(0, iCount));
+              }
+
+              for (let c = 0; c < cmdCount; c++) {
+                const cmd = drawCmds[c];
+                const sh = shaderArr[cmd.shIdx];
+                if (curProg !== sh.program) {
+                  gl.useProgram(sh.program);
+                  curProg = sh.program;
+                  lastMulR = NaN;
+                  lastScrR = NaN;
+                  lastMaskCtx = null;
+                  if (!mvpSent[cmd.shIdx]) {
+                    gl.uniformMatrix4fv(sh.uMatrix, false, mvp);
+                    gl.uniform4f(sh.uBaseColor, bR, bG, bB, bA);
+                    mvpSent[cmd.shIdx] = true;
+                  }
+                }
+
+                if (cmd.blend !== curBlend) {
+                  if (cmd.blend === 0) {
+                    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                  } else if (cmd.blend === 1) {
+                    gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+                  } else {
+                    gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+                  }
+                  curBlend = cmd.blend;
+                }
+
+                if (cmd.cull !== curCull) {
+                  cmd.cull ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE);
+                  curCull = cmd.cull;
+                }
+
+                if (cmd.shIdx !== 0 && cmd.maskCtx !== lastMaskCtx) {
+                  const maskTex = maskColorBuffers[cmd.maskCtx._bufferIndex];
+                  if (maskTex !== curTex1) {
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+                    curTex1 = maskTex;
+                  }
+                  gl.uniformMatrix4fv(sh.uClipMatrix, false, cmd.maskCtx._matrixForDraw.getArray());
+                  const chCol = cm.getChannelFlagAsColor(cmd.maskCtx._layoutChannelNo);
+                  gl.uniform4f(sh.uChannelFlag, chCol.R, chCol.G, chCol.B, chCol.A);
+                  lastMaskCtx = cmd.maskCtx;
+                }
+
+                if (cmd.tex !== curTex0) {
+                  gl.activeTexture(gl.TEXTURE0);
+                  gl.bindTexture(gl.TEXTURE_2D, cmd.tex);
+                  curTex0 = cmd.tex;
+                }
+
+                if (cmd.mR !== lastMulR || cmd.mG !== lastMulG || cmd.mB !== lastMulB || cmd.mA !== lastMulA) {
+                  gl.uniform4f(sh.uMultiplyColor, cmd.mR, cmd.mG, cmd.mB, cmd.mA);
+                  lastMulR = cmd.mR; lastMulG = cmd.mG; lastMulB = cmd.mB; lastMulA = cmd.mA;
+                }
+
+                if (cmd.sR !== lastScrR || cmd.sG !== lastScrG || cmd.sB !== lastScrB || cmd.sA !== lastScrA) {
+                  gl.uniform4f(sh.uScreenColor, cmd.sR, cmd.sG, cmd.sB, cmd.sA);
+                  lastScrR = cmd.sR; lastScrG = cmd.sG; lastScrB = cmd.sB; lastScrA = cmd.sA;
+                }
+
+                gl.drawElements(gl.TRIANGLES, cmd.count, gl.UNSIGNED_SHORT, cmd.start * 2);
+              }
+
+              vCount = 0;
+              iCount = 0;
+              cmdCount = 0;
+            }
+
+            for (let i = 0; i < drawableCount; i++) {
+              const d = sortedIndices[i];
+              if (visibleOnScreen[d] === 0) continue;
+
+              const vc = vertexCounts[d] | 0;
+              const ic = indexCounts[d] | 0;
+              if (vc <= 0 || ic <= 0) continue;
+
+              if (vCount + vc > 65535) {
+                flushMainBatch();
+              }
+
+              if (vCount + vc > batchVertCap) {
+                while (batchVertCap < vCount + vc) batchVertCap = Math.min(65535, batchVertCap * 2);
+                const nextV = new Float32Array(batchVertCap * 5);
+                nextV.set(batchVerts.subarray(0, vCount * 5));
+                batchVerts = nextV;
+                gl.bindBuffer(gl.ARRAY_BUFFER, batchVbo);
+                gl.bufferData(gl.ARRAY_BUFFER, batchVerts.byteLength, gl.STREAM_DRAW);
+              }
+              if (iCount + ic > batchIdxCap) {
+                while (batchIdxCap < iCount + ic) batchIdxCap *= 2;
+                const nextI = new Uint16Array(batchIdxCap);
+                nextI.set(batchIndices.subarray(0, iCount));
+                batchIndices = nextI;
+                if (batchVao) gl.bindVertexArray(batchVao);
+                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, batchIbo);
+                gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, batchIndices.byteLength, gl.STREAM_DRAW);
+              }
+
+              const cf = constFlags[d];
+              const maskCtx = drawMasks ? drawMasks[d] : null;
+              const useMask = maskCtx != null && maskCtx._isUsing;
+              const shIdx = useMask ? ((cf & 8) !== 0 ? 2 : 1) : 0;
+              const blend = (cf & 1) !== 0 ? 1 : ((cf & 2) !== 0 ? 2 : 0);
+              const cull = (cf & 4) === 0 ? 1 : 0;
+              const tex = textures[texIndices[d]] || null;
+              const cOff = d * 4;
+              const mR = mulColors ? mulColors[cOff] : 1;
+              const mG = mulColors ? mulColors[cOff + 1] : 1;
+              const mB = mulColors ? mulColors[cOff + 2] : 1;
+              const mA = mulColors ? mulColors[cOff + 3] : 1;
+              const sR = scrColors ? scrColors[cOff] : 0;
+              const sG = scrColors ? scrColors[cOff + 1] : 0;
+              const sB = scrColors ? scrColors[cOff + 2] : 0;
+              const sA = scrColors ? scrColors[cOff + 3] : 1;
+
+              const verts = rawDrawables.vertexPositions[d];
+              const uvs = rawDrawables.vertexUvs[d];
+              const idxs = rawDrawables.indices[d];
+              const op = opacities[d];
+              const baseVert = vCount;
+              let vo = baseVert * 5;
+              const vc2 = vc * 2;
+              for (let k = 0; k < vc2; k += 2) {
+                batchVerts[vo]     = verts[k];
+                batchVerts[vo + 1] = verts[k + 1];
+                batchVerts[vo + 2] = uvs[k];
+                batchVerts[vo + 3] = uvs[k + 1];
+                batchVerts[vo + 4] = op;
+                vo += 5;
+              }
+              const iStart = iCount;
+              for (let k = 0; k < ic; k++) {
+                batchIndices[iStart + k] = idxs[k] + baseVert;
+              }
+              vCount += vc;
+              iCount += ic;
+
+              const prevCmd = cmdCount > 0 ? drawCmds[cmdCount - 1] : null;
+              if (
+                prevCmd &&
+                prevCmd.shIdx === shIdx &&
+                prevCmd.blend === blend &&
+                prevCmd.cull === cull &&
+                prevCmd.tex === tex &&
+                prevCmd.maskCtx === (useMask ? maskCtx : null) &&
+                prevCmd.mR === mR && prevCmd.mG === mG && prevCmd.mB === mB && prevCmd.mA === mA &&
+                prevCmd.sR === sR && prevCmd.sG === sG && prevCmd.sB === sB && prevCmd.sA === sA
+              ) {
+                prevCmd.count += ic;
+              } else {
+                let cmd = drawCmds[cmdCount];
+                if (!cmd) {
+                  cmd = {};
+                  drawCmds[cmdCount] = cmd;
+                }
+                cmd.start = iStart;
+                cmd.count = ic;
+                cmd.shIdx = shIdx;
+                cmd.blend = blend;
+                cmd.cull = cull;
+                cmd.tex = tex;
+                cmd.maskCtx = useMask ? maskCtx : null;
+                cmd.mR = mR; cmd.mG = mG; cmd.mB = mB; cmd.mA = mA;
+                cmd.sR = sR; cmd.sG = sG; cmd.sB = sB; cmd.sA = sA;
+                cmdCount++;
+              }
+            }
+
+            flushMainBatch();
+          };
+        }
+
+        function installFastCubismPipeline(model) {
+          disposeFastCubismPipeline();
+          if (!model?.internalModel) return;
+          try {
+            patchFastPhysics(model.internalModel.physics, model.internalModel.coreModel);
+          } catch (_) {}
+          try {
+            patchFastRenderer(model);
+          } catch (_) {}
+        }
 
         // Smoothly interpolated mood posture + expression parameters reflecting Hiyori's full emotional range.
         // Pre-physics values drive updateFocus(); post-physics values override PhysicsSetting15 in beforeModelUpdate.
@@ -197,7 +1327,7 @@ enum CompanionStageTemplate {
           curious: { tilt:  6.5, pitch:   2.5, yaw:   3.0, smile: -0.16, mouthOpen: 0.08, mouthZ:  0.42, mouthPress:  0.22, mouthFunnel: 0.72, cheekPuff: 0.00, eyeCeiling: 1.00, eyeOffX: 0.56, eyeOffY:  0.50, browLY:  0.28, browRY:  0.22, browLA:  0.16, browRA:  0.12, eyeSmile:  0.00, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 },
           shadow:  { tilt:  0.0, pitch:  -4.0, yaw:   0.0, smile:  0.44, mouthOpen: 0.00, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.00, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY:  0.18, browLY: -0.24, browRY: -0.24, browLA: -0.20, browRA: -0.20, eyeSmile: -0.18, blush: 0.00, shadow: 0.38, star: 0.00, tears: 0.00 },
           tears:   { tilt: -2.8, pitch:  -5.0, yaw:   0.0, smile: -0.55, mouthOpen: 0.14, mouthZ:  0.00, mouthPress: -0.35, mouthFunnel: 0.35, cheekPuff: 0.00, eyeCeiling: 0.90, eyeOffX: 0.00, eyeOffY: -0.22, browLY:  0.55, browRY:  0.55, browLA: -0.95, browRA: -0.95, eyeSmile: -0.20, blush: 0.32, shadow: 0.00, star: 0.00, tears: 1.00 },
-          sleepy:  { tilt:  4.0, pitch:  -8.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.18, shadow: 0.00, star: 0.00, tears: 0.00 }
+          sleepy:  { tilt:  4.0, pitch:  -8.5, yaw:   0.0, smile:  0.18, mouthOpen: 0.14, mouthZ:  0.00, mouthPress:  0.00, mouthFunnel: 0.25, cheekPuff: 0.00, eyeCeiling: 0.36, eyeOffX: 0.00, eyeOffY: -0.35, browLY: -0.48, browRY: -0.48, browLA: -0.20, browRA: -0.20, eyeSmile:  0.10, blush: 0.00, shadow: 0.00, star: 0.00, tears: 0.00 }
         };
 
         function layoutModel() {
@@ -301,33 +1431,45 @@ enum CompanionStageTemplate {
           return hatSprite;
         }
 
-        function spawnMusicNote() {
+        function ensureMusicNoteTextures() {
+          if (musicNoteTextures) return musicNoteTextures;
           const glyphs = ["♪", "♫", "♩"];
-          const glyph = glyphs[Math.floor(Math.random() * glyphs.length)];
           const palette = [0xEADFFF, 0xD4BEFF, 0xF7ECFF];
-          const color = palette[Math.floor(Math.random() * palette.length)];
-          const txt = new PIXI.Text(glyph, {
-            fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Rounded', sans-serif",
-            fontSize: 13 + Math.floor(Math.random() * 4),
-            fontWeight: "600",
-            fill: color,
-            dropShadow: true,
-            dropShadowColor: 0x8F6DFF,
-            dropShadowBlur: 6,
-            dropShadowAlpha: 0.72,
-            dropShadowDistance: 0
+          musicNoteTextures = glyphs.map((glyph, idx) => {
+            const txt = new PIXI.Text(glyph, {
+              fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Rounded', sans-serif",
+              fontSize: 15,
+              fontWeight: "600",
+              fill: palette[idx],
+              dropShadow: true,
+              dropShadowColor: 0x8F6DFF,
+              dropShadowBlur: 6,
+              dropShadowAlpha: 0.72,
+              dropShadowDistance: 0
+            });
+            txt.updateText(false);
+            const tex = app.renderer.generateTexture(txt);
+            txt.destroy(true);
+            return tex;
           });
-          txt.anchor.set(0.5);
+          return musicNoteTextures;
+        }
+
+        function spawnMusicNote() {
+          const textures = ensureMusicNoteTextures();
+          const tex = textures[Math.floor(Math.random() * textures.length)];
+          const sprite = new PIXI.Sprite(tex);
+          sprite.anchor.set(0.5);
           const side = Math.random() < 0.62 ? 1 : -1;
           const startX = lastCrownStageX + side * (lastHeadOpeningPx * (0.56 + Math.random() * 0.24));
           const startY = lastCrownStageY + 12 + Math.random() * 34;
-          txt.x = startX;
-          txt.y = startY;
-          txt.alpha = 0;
-          musicNotesLayer.addChild(txt);
+          sprite.x = startX;
+          sprite.y = startY;
+          sprite.alpha = 0;
+          musicNotesLayer.addChild(sprite);
           const noteTempo = musicTempoNormSmooth;
           activeMusicNotes.push({
-            sprite: txt,
+            sprite,
             startX,
             startY,
             age: 0,
@@ -340,10 +1482,50 @@ enum CompanionStageTemplate {
           });
         }
 
+        function refreshCrownAnchor() {
+          if (!currentModel?.internalModel) return;
+          if (!crownDrawableIndices.length) {
+            calibrateCrownDrawables();
+          }
+          const internal = currentModel.internalModel;
+          if (!crownDrawableIndices.length) return;
+          let minY = Infinity;
+          for (let c = 0; c < crownDrawableIndices.length; c++) {
+            const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
+            for (let k = 0; k < verts.length; k += 2) {
+              const vy = verts[k + 1];
+              if (vy < minY) minY = vy;
+            }
+          }
+          if (isFinite(minY)) {
+            const crownBand = Math.max(24, baseHeadHeight * 0.24);
+            let bandMinX = Infinity;
+            let bandMaxX = -Infinity;
+            for (let c = 0; c < crownDrawableIndices.length; c++) {
+              const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
+              for (let k = 0; k < verts.length; k += 2) {
+                const vx = verts[k];
+                const vy = verts[k + 1];
+                if (vy <= minY + crownBand) {
+                  if (vx < bandMinX) bandMinX = vx;
+                  if (vx > bandMaxX) bandMaxX = vx;
+                }
+              }
+            }
+            const localCrownX = isFinite(bandMinX) ? (bandMinX + bandMaxX) * 0.5 : (internal.originalWidth * 0.5);
+            const globalCrown = currentModel.toGlobal(new PIXI.Point(localCrownX, minY));
+            lastCrownStageX = globalCrown.x;
+            lastCrownStageY = globalCrown.y;
+          }
+        }
+
         function updateMusicNotes(dt) {
           const now = performance.now();
           const maxNotes = musicTempoNormSmooth > 0.65 ? 5 : 4;
           if (musicActiveMix > 0.35 && musicGrooveLevel > 0.18 && now >= nextMusicNoteAt && activeMusicNotes.length < maxNotes) {
+            if (activeAccessory !== "santaHat") {
+              refreshCrownAnchor();
+            }
             spawnMusicNote();
             const intervalMs = clamp(2150 - musicTempoNormSmooth * 1050 - musicEnergySmooth * 260, 720, 2250);
             nextMusicNoteAt = now + intervalMs + Math.random() * (220 + (1.0 - musicTempoNormSmooth) * 260);
@@ -355,7 +1537,7 @@ enum CompanionStageTemplate {
             const p = n.age / n.life;
             if (p >= 1.0) {
               musicNotesLayer.removeChild(n.sprite);
-              n.sprite.destroy();
+              n.sprite.destroy(false);
               activeMusicNotes.splice(i, 1);
               continue;
             }
@@ -375,50 +1557,13 @@ enum CompanionStageTemplate {
         function updateAccessoryOverlay(dt) {
           updateMusicNotes(dt);
 
-          if (!currentModel || !currentModel.internalModel) {
+          if (!currentModel || !currentModel.internalModel || activeAccessory !== "santaHat") {
             if (hatSprite) hatSprite.visible = false;
             return;
           }
-          if (!crownDrawableIndices.length) {
-            calibrateCrownDrawables();
-          }
 
-          const internal = currentModel.internalModel;
-          if (crownDrawableIndices.length) {
-            let minY = Infinity;
-            for (let c = 0; c < crownDrawableIndices.length; c++) {
-              const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
-              for (let k = 0; k < verts.length; k += 2) {
-                const vy = verts[k + 1];
-                if (vy < minY) minY = vy;
-              }
-            }
-            if (isFinite(minY)) {
-              const crownBand = Math.max(24, baseHeadHeight * 0.24);
-              let bandMinX = Infinity;
-              let bandMaxX = -Infinity;
-              for (let c = 0; c < crownDrawableIndices.length; c++) {
-                const verts = internal.getDrawableVertices(crownDrawableIndices[c]);
-                for (let k = 0; k < verts.length; k += 2) {
-                  const vx = verts[k];
-                  const vy = verts[k + 1];
-                  if (vy <= minY + crownBand) {
-                    if (vx < bandMinX) bandMinX = vx;
-                    if (vx > bandMaxX) bandMaxX = vx;
-                  }
-                }
-              }
-              const localCrownX = isFinite(bandMinX) ? (bandMinX + bandMaxX) * 0.5 : (internal.originalWidth * 0.5);
-              const globalCrown = currentModel.toGlobal(new PIXI.Point(localCrownX, minY));
-              lastCrownStageX = globalCrown.x;
-              lastCrownStageY = globalCrown.y;
-            }
-          }
+          refreshCrownAnchor();
 
-          if (activeAccessory !== "santaHat") {
-            if (hatSprite) hatSprite.visible = false;
-            return;
-          }
           const sprite = ensureHatSprite();
           if (!hatTexture || !hatTexture.valid || hatTexture.width < 10 || !crownDrawableIndices.length) {
             sprite.visible = false;
@@ -461,16 +1606,25 @@ enum CompanionStageTemplate {
           sprite.visible = true;
         }
 
-        app.ticker.add((delta) => {
-          const dt = Math.min(Math.max((delta / 60), 0.004), 0.05);
-          updateAccessoryOverlay(dt);
-        }, null, PIXI.UPDATE_PRIORITY.LOW);
+        window.addEventListener("resize", () => {
+          layoutModel();
+          if (!isStagePaused && currentModel) {
+            app.renderer.render(app.stage);
+          }
+        });
 
-        window.addEventListener("resize", layoutModel);
+        function cachedParamIndex(core, id) {
+          let idx = paramIndexCache.get(id);
+          if (idx === undefined) {
+            idx = core.getParameterIndex(id);
+            paramIndexCache.set(id, idx);
+          }
+          return idx;
+        }
 
         function setParamSafe(core, id, value, weight = 1.0) {
           try {
-            const idx = core.getParameterIndex(id);
+            const idx = cachedParamIndex(core, id);
             if (idx >= 0) {
               if (weight >= 0.999) {
                 core.setParameterValueByIndex(idx, value);
@@ -486,14 +1640,20 @@ enum CompanionStageTemplate {
         // to the model's exact [min, default, max] bounds so body/shoulder/arm rigs never over-deform.
         function setParamNorm(core, id, signedNorm) {
           try {
-            const idx = core.getParameterIndex(id);
+            const idx = cachedParamIndex(core, id);
             if (idx < 0) return;
-            const lo = core.getParameterMinimumValue(idx);
-            const hi = core.getParameterMaximumValue(idx);
-            const def = core.getParameterDefaultValue(idx);
+            let bounds = paramBoundsCache.get(idx);
+            if (bounds === undefined) {
+              bounds = {
+                lo: core.getParameterMinimumValue(idx),
+                hi: core.getParameterMaximumValue(idx),
+                def: core.getParameterDefaultValue(idx)
+              };
+              paramBoundsCache.set(idx, bounds);
+            }
             const n = clamp(signedNorm, -1.0, 1.0);
-            const val = n >= 0 ? def + (hi - def) * n : def + (def - lo) * n;
-            core.setParameterValueByIndex(idx, clamp(val, lo, hi));
+            const val = n >= 0 ? bounds.def + (bounds.hi - bounds.def) * n : bounds.def + (bounds.def - bounds.lo) * n;
+            core.setParameterValueByIndex(idx, clamp(val, bounds.lo, bounds.hi));
           } catch (_) {}
         }
 
@@ -998,6 +2158,8 @@ enum CompanionStageTemplate {
               }
               const cw = origSource.naturalWidth || origSource.width || 4096;
               const ch = origSource.naturalHeight || origSource.height || 4096;
+              const sx = cw / 4096;
+              const sy = ch / 4096;
               // Always use a fresh canvas + uncached BaseTexture so PixiJS TextureCache NEVER aliases
               // the new texture to `prevSwapped` (destroying an aliased BaseTexture corrupts WebGL texture bindings).
               const canvas = document.createElement("canvas");
@@ -1007,11 +2169,15 @@ enum CompanionStageTemplate {
               ctx.clearRect(0, 0, cw, ch);
               ctx.drawImage(origSource, 0, 0, cw, ch);
               for (const p of list) {
+                const px = p.x * sx;
+                const py = p.y * sy;
+                const pw = p.w * sx;
+                const ph = p.h * sy;
                 ctx.save();
                 ctx.globalCompositeOperation = "destination-out";
-                ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+                ctx.drawImage(p.img, px, py, pw, ph);
                 ctx.globalCompositeOperation = "source-over";
-                ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+                ctx.drawImage(p.img, px, py, pw, ph);
                 ctx.restore();
               }
               const baseTex = new PIXI.BaseTexture(canvas);
@@ -1045,12 +2211,14 @@ enum CompanionStageTemplate {
         async function loadModel(modelUrl) {
           try {
             await waitCoreReady();
+            disposeFastCubismPipeline();
             disposeSwappedOutfitTextures();
             originalModelTextures = [];
             if (currentModel) {
               app.stage.removeChild(currentModel);
-              currentModel.destroy({ children: true });
+              currentModel.destroy({ children: true, texture: true, baseTexture: true });
               currentModel = null;
+              PIXI.utils.clearTextureCache();
             }
             const res = await fetch(modelUrl);
             if (!res.ok) throw new Error("Model settings HTTP " + res.status);
@@ -1061,11 +2229,15 @@ enum CompanionStageTemplate {
 
             const model = await PIXI.live2d.Live2DModel.from(modelUrl, {
               autoInteract: false,
-              autoUpdate: true
+              autoUpdate: false
             });
             currentModel = model;
+            paramIndexCache = new Map();
+            paramBoundsCache = new Map();
             originalModelTextures = Array.isArray(model.textures) ? model.textures.slice() : [];
             lastFrameTime = performance.now();
+            lastPumpAt = lastFrameTime;
+            bumpActivity(2500);
             model.internalModel.breath = null;
             model.internalModel.updateFocus = onUpdateFocus;
             model.internalModel.on("beforeModelUpdate", onBeforeModelUpdate);
@@ -1076,7 +2248,11 @@ enum CompanionStageTemplate {
             app.stage.addChild(musicNotesLayer);
             crownDrawableIndices = [];
             layoutModel();
-            requestAnimationFrame(() => calibrateCrownDrawables());
+            installFastCubismPipeline(model);
+            model.update(16);
+            calibrateCrownDrawables();
+            app.renderer.render(app.stage);
+            scheduleNextPump(ACTIVE_INTERVAL_MS);
             post("ready", { expressions: availableExpressions });
           } catch (err) {
             post("error", { message: String(err && err.message ? err.message : err) });
@@ -1085,9 +2261,26 @@ enum CompanionStageTemplate {
 
         window.vesperPet = {
           loadModel,
+          setPaused(paused) {
+            const next = !!paused;
+            if (next === isStagePaused) return;
+            isStagePaused = next;
+            if (isStagePaused) {
+              if (pumpTimerId !== null) {
+                clearTimeout(pumpTimerId);
+                pumpTimerId = null;
+              }
+            } else {
+              lastFrameTime = performance.now();
+              lastPumpAt = lastFrameTime;
+              bumpActivity(1200);
+              scheduleNextPump(0);
+            }
+          },
           setGaze(nx, ny) {
             gazeTargetX = Math.max(-1, Math.min(1, nx));
             gazeTargetY = Math.max(-1, Math.min(1, ny));
+            bumpActivity(1400);
           },
           setIdleSeconds(sec) {
             idleSeconds = Math.max(0, Number(sec) || 0);
@@ -1095,6 +2288,7 @@ enum CompanionStageTemplate {
           nudge(kind = "attentive") {
             nudgeType = String(kind || "attentive");
             nudgeProgress = 0.0;
+            bumpActivity(1200);
           },
           setMood(mood, durationMs = 5200) {
             if (moodResetTimer) {
@@ -1104,6 +2298,7 @@ enum CompanionStageTemplate {
             const key = moodPresets[mood] ? mood : "gentle";
             activeMood = key;
             isMoodLocked = (key !== "gentle" && durationMs === 0);
+            bumpActivity(1600);
             if (key !== "gentle" && durationMs > 0) {
               moodResetTimer = setTimeout(() => {
                 activeMood = "gentle";
@@ -1114,6 +2309,7 @@ enum CompanionStageTemplate {
           setStreaming(flag) {
             isStreaming = !!flag;
             if (isStreaming) {
+              bumpActivity(2000);
               // Keep lips calmly closed until real spoken reply text arrives (never flap during <think>).
               speechQueue.length = 0;
               curViseme = null;
@@ -1128,6 +2324,7 @@ enum CompanionStageTemplate {
             const str = String(seq || "");
             if (!str) return;
             idleSeconds = 0;
+            bumpActivity(2000);
             for (let i = 0; i < str.length; i++) {
               const ch = str[i];
               if (visemeProfiles[ch]) {

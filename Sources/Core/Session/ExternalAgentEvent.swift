@@ -86,12 +86,12 @@ public struct ExternalAgentEvent: Sendable, Codable, Equatable {
         }
         // Fallback for fractional-second ISO-8601 strings produced by JavaScript Date.toISOString().
         let fallback = JSONDecoder()
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         fallback.dateDecodingStrategy = .custom { dec in
             let container = try dec.singleValueContainer()
             let str = try container.decode(String.self)
-            if let date = formatter.date(from: str) {
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: str) {
                 return date
             }
             let basic = ISO8601DateFormatter()

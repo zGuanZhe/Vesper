@@ -26,7 +26,10 @@ final class CompanionPetController: NSObject {
     @ObservationIgnored var modelDirBox: ModelDirBox?
     @ObservationIgnored var isStageBooted = false
     @ObservationIgnored var activeModelRelativeSettingsPath: String?
-    @ObservationIgnored var mousePollTimer: Timer?
+    @ObservationIgnored var idlePushTimer: Timer?
+    @ObservationIgnored var globalMouseMonitor: Any?
+    @ObservationIgnored var localMouseMonitor: Any?
+    @ObservationIgnored var lastMouseProcessTime: CFTimeInterval = 0
     @ObservationIgnored var lastSentGaze: CGPoint = .zero
     @ObservationIgnored var lastMouseLocation: NSPoint = .zero
     @ObservationIgnored var lastLocalActivityTime: CFTimeInterval = CACurrentMediaTime()
@@ -41,8 +44,16 @@ final class CompanionPetController: NSObject {
     @ObservationIgnored var isChatOpen: Bool = false
     @ObservationIgnored var isWhisperVisible: Bool = false
     @ObservationIgnored var isFadedForMouse: Bool = false
+    @ObservationIgnored var isDisplayAsleep: Bool = false
+    @ObservationIgnored var isScreenLocked: Bool = false
+    @ObservationIgnored var isPanelOccluded: Bool = false
     @ObservationIgnored private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
     @ObservationIgnored private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var screenSleepObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var screenLockObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var screenUnlockObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
 
     init(settingsStore: SettingsStore = .shared) {
         self.settingsStore = settingsStore
@@ -65,7 +76,53 @@ final class CompanionPetController: NSObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.isDisplayAsleep = false
+                self?.syncStagePauseState()
                 self?.nudge("wake")
+            }
+        }
+
+        screenSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isDisplayAsleep = true
+                self?.syncStagePauseState()
+            }
+        }
+
+        screenWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isDisplayAsleep = false
+                self?.syncStagePauseState()
+            }
+        }
+
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isScreenLocked = true
+                self?.syncStagePauseState()
+            }
+        }
+
+        screenUnlockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isScreenLocked = false
+                self?.syncStagePauseState()
             }
         }
     }
@@ -76,6 +133,21 @@ final class CompanionPetController: NSObject {
         }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let screenSleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(screenSleepObserver)
+        }
+        if let screenWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(screenWakeObserver)
+        }
+        if let screenLockObserver {
+            DistributedNotificationCenter.default().removeObserver(screenLockObserver)
+        }
+        if let screenUnlockObserver {
+            DistributedNotificationCenter.default().removeObserver(screenUnlockObserver)
+        }
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
         }
     }
 
@@ -187,17 +259,19 @@ final class CompanionPetController: NSObject {
         let panel = ensurePanel()
         panel.setFrame(bottomLeftCornerRect(), display: true)
         panel.orderFront(nil)
+        syncStagePauseState()
         startMouseTracking()
         updateProximityFade(for: NSEvent.mouseLocation)
 
-        if isStageBooted && !isLoaded {
-            triggerModelLoad(relativePath: modelRelPath)
+        if isStageBooted && !isLoaded, let relPath = activeModelRelativeSettingsPath {
+            triggerModelLoad(relativePath: relPath)
         }
     }
 
     func hide() {
         stopMouseTracking()
         panel?.orderOut(nil)
+        syncStagePauseState()
     }
 
     func toggleVisibility() {
@@ -259,8 +333,13 @@ final class CompanionPetController: NSObject {
         NSWorkspace.shared.open(Self.outfitsDirectory)
     }
 
+    var isStageEffectivelyPaused: Bool {
+        isDisplayAsleep || isScreenLocked || isPanelOccluded || !(panel?.isVisible ?? false) || isFadedForMouse
+    }
+
     func setMusicRhythm(_ frame: MusicRhythmFrame, intensity: Double) {
         guard isLoaded, let webView = panel?.webView else { return }
+        if frame.isActive && isStageEffectivelyPaused { return }
         let clampedIntensity = min(max(intensity, 0.3), 1.6)
         webView.evaluateJavaScript(
             String(
@@ -444,6 +523,17 @@ final class CompanionPetController: NSObject {
         let newPanel = CompanionPetPanel(contentRect: initialRect, webConfiguration: config)
         newPanel.onTapCompanion = { [weak self] in
             self?.onTapCompanion?()
+        }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: newPanel,
+            queue: .main
+        ) { [weak self, weak newPanel] _ in
+            MainActor.assumeIsolated {
+                guard let self, let newPanel else { return }
+                self.isPanelOccluded = !newPanel.occlusionState.contains(.visible)
+                self.syncStagePauseState()
+            }
         }
         newPanel.setTapToDismissActive(isWhisperVisible)
 

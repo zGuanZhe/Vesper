@@ -1,10 +1,17 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 
 /// Serves local Live2D runtime scripts, stage HTML, and unpacked Live2D model assets
 /// offline to the companion WKWebView via `vesper-companion://` without opening any TCP port.
+/// Oversized model texture atlases (>2048px, e.g. 4096x4096) are downscaled on-the-fly in memory
+/// to 2048px (still ~2x supersampled on Retina at desktop companion scale) to slash WebKit RAM by ~70%
+/// without mutating original files on disk.
 final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "vesper-companion"
+    private static let maxModelTextureDimension = 2048
 
     private let runtimeDirectory: URL
     private let accessoriesDirectory: URL
@@ -55,16 +62,51 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         guard let targetURL = safeResolve(base: baseDir, relativePath: rawPath),
-              let data = try? Data(contentsOf: targetURL) else {
+              var data = try? Data(contentsOf: targetURL) else {
             respondNotFound(task: urlSchemeTask, url: url)
             return
         }
 
-        respond(task: urlSchemeTask, url: url, data: data, mimeType: Self.mimeType(for: targetURL.pathExtension))
+        let ext = targetURL.pathExtension.lowercased()
+        if host == "model", (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp") {
+            data = downscaledModelTextureIfNeeded(data: data, fileURL: targetURL)
+        }
+
+        respond(task: urlSchemeTask, url: url, data: data, mimeType: Self.mimeType(for: ext))
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
         // Synchronous local reads complete immediately.
+    }
+
+    private func downscaledModelTextureIfNeeded(data: Data, fileURL: URL) -> Data {
+        _ = fileURL
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              max(w, h) > Self.maxModelTextureDimension else {
+            return data
+        }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Self.maxModelTextureDimension,
+            kCGImageSourceShouldCacheImmediately: false
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return data
+        }
+        let mutable = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutable, UTType.png.identifier as CFString, 1, nil) else {
+            return data
+        }
+        CGImageDestinationAddImage(dest, thumbnail, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            return data
+        }
+        return mutable as Data
     }
 
     private func safeResolve(base: URL, relativePath: String) -> URL? {
@@ -122,5 +164,4 @@ final class CompanionSchemeHandler: NSObject, WKURLSchemeHandler {
         default: return "application/octet-stream"
         }
     }
-
 }

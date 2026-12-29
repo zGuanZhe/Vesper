@@ -4,9 +4,18 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+CONFIG="Release"
+REGEN=0
+for arg in "$@"; do
+  case "$arg" in
+    --debug) CONFIG="Debug" ;;
+    --regen) REGEN=1 ;;
+  esac
+done
+
 CERT_NAME="${VESPER_CERT_NAME:-Vesper Local Dev}"
 DERIVED_DATA="${ROOT_DIR}/build/DerivedData"
-APP_SRC="${DERIVED_DATA}/Build/Products/Debug/Vesper.app"
+APP_SRC="${DERIVED_DATA}/Build/Products/${CONFIG}/Vesper.app"
 INSTALL_DIR="${HOME}/Applications"
 APP_DST="${INSTALL_DIR}/Vesper.app"
 STAMP_FILE="${DERIVED_DATA}/.project_stamp"
@@ -23,7 +32,7 @@ mkdir -p "${DERIVED_DATA}"
 # Only regenerate Vesper.xcodeproj when project.yml or the set of source/test files changes.
 CURRENT_STAMP="$( (cat project.yml; find Sources Tests -type f | sort) | shasum -a 256 | awk '{print $1}' )"
 PREV_STAMP="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
-if [[ ! -d Vesper.xcodeproj || "${CURRENT_STAMP}" != "${PREV_STAMP}" || "${1:-}" == "--regen" ]]; then
+if [[ ! -d Vesper.xcodeproj || "${CURRENT_STAMP}" != "${PREV_STAMP}" || "${REGEN}" == "1" ]]; then
   xcodegen generate --spec project.yml
   echo "${CURRENT_STAMP}" > "${STAMP_FILE}"
 else
@@ -34,7 +43,7 @@ if command -v xcbeautify >/dev/null 2>&1; then
   xcodebuild build \
     -project Vesper.xcodeproj \
     -scheme Vesper \
-    -configuration Debug \
+    -configuration "${CONFIG}" \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
     CODE_SIGN_IDENTITY="-" \
@@ -44,7 +53,7 @@ else
   xcodebuild build \
     -project Vesper.xcodeproj \
     -scheme Vesper \
-    -configuration Debug \
+    -configuration "${CONFIG}" \
     -derivedDataPath "${DERIVED_DATA}" \
     -destination 'platform=macOS,arch=arm64' \
     CODE_SIGN_IDENTITY="-" \

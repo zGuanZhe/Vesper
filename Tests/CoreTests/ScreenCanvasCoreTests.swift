@@ -201,4 +201,92 @@ struct ScreenCanvasCoreTests {
         doc.endStroke(timestamp: 1.61)
         #expect(doc.strokes.count == 1)
     }
+
+    @Test("Text annotations support add, edit, drag, unified undo/redo, eraser, follow-scroll, and capture framing")
+    func textAnnotationLifecycle() {
+        let doc = ScreenCanvasDocument()
+        let screenBounds = CGRect(x: 0, y: 0, width: 1280, height: 832)
+
+        // Blank text is ignored
+        let blank = doc.addTextItem(
+            text: "   \n ",
+            atViewTopLeft: CGPoint(x: 120, y: 500),
+            measuredSize: CGSize(width: 80, height: 32),
+            timestamp: 1.0
+        )
+        #expect(blank == nil)
+        #expect(doc.textItems.isEmpty)
+
+        // Add text item
+        doc.activeTool = .text
+        doc.activeColor = .amber
+        doc.adjustStrokeWidth(delta: 1.0) // 20 -> 22
+        #expect(doc.textFontSize == 22.0)
+
+        let added = doc.addTextItem(
+            text: "这里要注意边界条件",
+            atViewTopLeft: CGPoint(x: 200, y: 600),
+            measuredSize: CGSize(width: 180, height: 36),
+            timestamp: 1.1
+        )
+        #expect(added != nil)
+        #expect(doc.textItems.count == 1)
+        #expect(doc.hasVisibleInk(at: 1.2) == true)
+
+        // Hit-test inside box (origin is top-left (200, 600), height 36 -> y in [564, 600])
+        let hit = doc.hitTestTextItem(at: CGPoint(x: 250, y: 580))
+        #expect(hit?.id == added?.id)
+
+        // Move item with single undo snapshot
+        if let id = added?.id {
+            doc.beginMovingTextItem()
+            doc.moveTextItem(id: id, byDelta: CGSize(width: 40, height: -50))
+            #expect(doc.textItems[0].origin == CGPoint(x: 240, y: 550))
+
+            // Update content & color
+            doc.updateTextItem(
+                id: id,
+                text: "边界条件已验证",
+                color: .mint,
+                fontSize: 24.0,
+                measuredSize: CGSize(width: 170, height: 38)
+            )
+            #expect(doc.textItems[0].text == "边界条件已验证")
+            #expect(doc.textItems[0].color == .mint)
+        }
+
+        // Follow-scroll shifts text rect upward on downward scroll
+        doc.applyScrollDelta(scrollingDeltaX: 0, scrollingDeltaY: -100)
+        let onScreenRects = doc.onScreenTextRectsInViewCoordinates(viewBounds: screenBounds)
+        #expect(onScreenRects.count == 1)
+        #expect(abs(onScreenRects[0].maxY - 650) < 0.01)
+
+        // Capture region frames text-only annotations cleanly
+        let capture = CanvasStrokeGeometry.captureRegion(
+            for: [],
+            additionalRects: onScreenRects,
+            within: screenBounds
+        )
+        #expect(capture != nil)
+        if let capture {
+            #expect(capture.contains(CGPoint(x: 260, y: 630)))
+        }
+
+        // Whole-item eraser erases text at its scrolled view position
+        doc.activeTool = .eraser
+        doc.beginStroke(at: CGPoint(x: 280, y: 630), timestamp: 1.5)
+        doc.endStroke(timestamp: 1.51)
+        #expect(doc.textItems.isEmpty)
+
+        // Unified undo restores erased text -> previous text -> previous position -> empty
+        doc.undo()
+        #expect(doc.textItems.count == 1)
+        #expect(doc.textItems[0].text == "边界条件已验证")
+        doc.undo()
+        #expect(doc.textItems[0].text == "这里要注意边界条件")
+        doc.undo()
+        #expect(doc.textItems[0].origin == CGPoint(x: 200, y: 600))
+        doc.redo()
+        #expect(doc.textItems[0].origin == CGPoint(x: 240, y: 550))
+    }
 }

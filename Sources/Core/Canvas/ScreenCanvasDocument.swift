@@ -1,25 +1,32 @@
 import CoreGraphics
 import Foundation
 
-/// Pure in-memory canvas document managing strokes, undo/redo history, whole-stroke erasing,
-/// laser auto-fade pruning, and tool/palette settings.
+/// Pure in-memory canvas document managing strokes, text annotations, unified undo/redo history,
+/// whole-item erasing, laser auto-fade pruning, vertical follow-scroll, and tool/palette settings.
 public final class ScreenCanvasDocument {
+    private struct Snapshot {
+        let strokes: [CanvasStroke]
+        let textItems: [CanvasTextItem]
+    }
+
     public var strokes: [CanvasStroke] = []
+    public var textItems: [CanvasTextItem] = []
     public var activeStroke: CanvasStroke?
     public var activeTool: CanvasTool = .pen
     public var activeColor: CanvasColorPreset = .amethyst
     public var penWidth: Double = 3.6
+    public var textFontSize: Double = 20.0
     public var highlighterWidth: Double = 18.0
     public var backdropMode: CanvasBackdropMode = .clear
     public var laserFadeEnabled: Bool = false
     public var followScrollEnabled: Bool = true
     public var isPassThrough: Bool = false
     /// Cumulative translation from document space into current screen view space
-    /// (`viewPoint = docPoint + viewportOffset`). Positive `y` shifts ink upward.
+    /// (`viewPoint = docPoint + viewportOffset`). Positive `y` shifts annotations upward.
     public var viewportOffset: CGPoint = .zero
 
-    private var undoStack: [[CanvasStroke]] = []
-    private var redoStack: [[CanvasStroke]] = []
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
     private let maxUndoDepth: Int = 50
     private var erasedInCurrentSweep = false
 
@@ -32,14 +39,18 @@ public final class ScreenCanvasDocument {
         switch activeTool {
         case .highlighter: return highlighterWidth
         case .pen, .arrow: return penWidth
+        case .text: return textFontSize
         case .eraser: return 18.0
         }
     }
 
     public func adjustStrokeWidth(delta: Double) {
-        if activeTool == .highlighter {
+        switch activeTool {
+        case .highlighter:
             highlighterWidth = min(max(highlighterWidth + delta * 3.0, 10.0), 42.0)
-        } else {
+        case .text:
+            textFontSize = min(max(textFontSize + (delta >= 0 ? 2.0 : -2.0), 13.0), 44.0)
+        case .pen, .arrow, .eraser:
             penWidth = min(max(penWidth + delta, 1.8), 16.0)
         }
     }
@@ -52,12 +63,11 @@ public final class ScreenCanvasDocument {
         CGPoint(x: docPoint.x + viewportOffset.x, y: docPoint.y + viewportOffset.y)
     }
 
-    /// Translates the virtual ink layer vertically in lockstep with macOS AppKit `NSEvent`
+    /// Translates the virtual annotation layer vertically in lockstep with macOS AppKit `NSEvent`
     /// scroll deltas. Horizontal drift is intentionally ignored so reading PDFs/webpages never
     /// nudges margin annotations sideways when two fingers swipe at a slight angle.
     public func applyScrollDelta(scrollingDeltaX dx: Double, scrollingDeltaY dy: Double) {
         guard followScrollEnabled else { return }
-        // Ignore predominantly horizontal back/forward swipes so they never cause vertical jitter.
         if abs(dx) > abs(dy) * 1.8 && abs(dy) < 2.5 {
             return
         }
@@ -68,13 +78,16 @@ public final class ScreenCanvasDocument {
         viewportOffset = .zero
     }
 
+    // MARK: - Strokes
+
     public func beginStroke(at viewPoint: CGPoint, timestamp: Double, pressure: Double? = nil, straightLine: Bool = false) {
         let docPoint = viewToDocument(viewPoint)
         if activeTool == .eraser {
             erasedInCurrentSweep = false
-            eraseStrokes(atDocumentPoint: docPoint)
+            eraseItems(atDocumentPoint: docPoint)
             return
         }
+        guard activeTool != .text else { return }
 
         let sample = CanvasPoint(x: Double(docPoint.x), y: Double(docPoint.y), timestamp: timestamp, pressure: pressure)
         activeStroke = CanvasStroke(
@@ -91,7 +104,7 @@ public final class ScreenCanvasDocument {
     public func extendStroke(to viewPoint: CGPoint, timestamp: Double, pressure: Double? = nil, straightLine: Bool = false) {
         let docPoint = viewToDocument(viewPoint)
         if activeTool == .eraser {
-            eraseStrokes(atDocumentPoint: docPoint)
+            eraseItems(atDocumentPoint: docPoint)
             return
         }
         guard var current = activeStroke else { return }
@@ -129,7 +142,6 @@ public final class ScreenCanvasDocument {
             let docPt = viewToDocument(finalViewPoint)
             let finalRaw = CanvasPoint(x: Double(docPt.x), y: Double(docPt.y), timestamp: timestamp)
             if let last = finished.points.last, hypot(finalRaw.x - last.x, finalRaw.y - last.y) > 0.35 {
-                // Append the exact lift point so strokes never end short of the fingertip.
                 finished.points.append(finalRaw)
             }
         }
@@ -145,23 +157,106 @@ public final class ScreenCanvasDocument {
         erasedInCurrentSweep = false
     }
 
+    // MARK: - Text Annotations
+
+    @discardableResult
+    public func addTextItem(
+        text: String,
+        atViewTopLeft viewTopLeft: CGPoint,
+        color: CanvasColorPreset? = nil,
+        fontSize: Double? = nil,
+        measuredSize: CGSize,
+        timestamp: Double
+    ) -> CanvasTextItem? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let item = CanvasTextItem(
+            origin: viewToDocument(viewTopLeft),
+            text: text.trimmingCharacters(in: .newlines),
+            color: color ?? activeColor,
+            fontSize: fontSize ?? textFontSize,
+            measuredSize: measuredSize,
+            createdAt: timestamp
+        )
+        pushUndoSnapshot()
+        textItems.append(item)
+        return item
+    }
+
+    public func updateTextItem(
+        id: UUID,
+        text: String,
+        color: CanvasColorPreset,
+        fontSize: Double,
+        measuredSize: CGSize
+    ) {
+        guard let idx = textItems.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            pushUndoSnapshot()
+            textItems.remove(at: idx)
+            return
+        }
+        let cleaned = text.trimmingCharacters(in: .newlines)
+        let existing = textItems[idx]
+        guard existing.text != cleaned
+            || existing.color != color
+            || abs(existing.fontSize - fontSize) > 0.05
+            || existing.measuredSize != measuredSize else {
+            return
+        }
+        pushUndoSnapshot()
+        textItems[idx].text = cleaned
+        textItems[idx].color = color
+        textItems[idx].fontSize = fontSize
+        textItems[idx].measuredSize = measuredSize
+    }
+
+    public func beginMovingTextItem() {
+        pushUndoSnapshot()
+    }
+
+    public func moveTextItem(id: UUID, byDelta delta: CGSize) {
+        guard let idx = textItems.firstIndex(where: { $0.id == id }) else { return }
+        textItems[idx].origin.x += delta.width
+        textItems[idx].origin.y += delta.height
+    }
+
+    public func hitTestTextItem(at viewPoint: CGPoint, tolerance: CGFloat = 6.0) -> CanvasTextItem? {
+        let docPoint = viewToDocument(viewPoint)
+        for item in textItems.reversed() {
+            if item.boundingBox.insetBy(dx: -tolerance, dy: -tolerance).contains(docPoint) {
+                return item
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Whole-Item Erasing, Undo/Redo & Visibility
+
     @discardableResult
     public func eraseStrokes(at viewPoint: CGPoint) -> Bool {
-        eraseStrokes(atDocumentPoint: viewToDocument(viewPoint))
+        eraseItems(atDocumentPoint: viewToDocument(viewPoint))
     }
 
     @discardableResult
-    private func eraseStrokes(atDocumentPoint docPoint: CGPoint) -> Bool {
-        let hitIndices = strokes.indices.filter { idx in
+    private func eraseItems(atDocumentPoint docPoint: CGPoint) -> Bool {
+        let hitStrokeIndices = strokes.indices.filter { idx in
             CanvasStrokeGeometry.hitTest(stroke: strokes[idx], at: docPoint)
         }
-        guard !hitIndices.isEmpty else { return false }
+        let hitTextIndices = textItems.indices.filter { idx in
+            textItems[idx].boundingBox.insetBy(dx: -6, dy: -6).contains(docPoint)
+        }
+        guard !hitStrokeIndices.isEmpty || !hitTextIndices.isEmpty else { return false }
         if !erasedInCurrentSweep {
             pushUndoSnapshot()
             erasedInCurrentSweep = true
         }
-        for idx in hitIndices.reversed() {
+        for idx in hitStrokeIndices.reversed() {
             strokes.remove(at: idx)
+        }
+        for idx in hitTextIndices.reversed() {
+            textItems.remove(at: idx)
         }
         return true
     }
@@ -169,36 +264,38 @@ public final class ScreenCanvasDocument {
     public func undo() {
         cancelActiveStroke()
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(strokes)
-        strokes = previous
+        redoStack.append(Snapshot(strokes: strokes, textItems: textItems))
+        strokes = previous.strokes
+        textItems = previous.textItems
     }
 
     public func redo() {
         cancelActiveStroke()
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(strokes)
-        strokes = next
+        undoStack.append(Snapshot(strokes: strokes, textItems: textItems))
+        strokes = next.strokes
+        textItems = next.textItems
     }
 
     public func clearAll() {
         cancelActiveStroke()
         viewportOffset = .zero
-        guard !strokes.isEmpty else { return }
+        guard !strokes.isEmpty || !textItems.isEmpty else { return }
         pushUndoSnapshot()
         strokes.removeAll()
+        textItems.removeAll()
     }
 
-    /// Resets the canvas completely (used on ephemeral exit when auto-clear is enabled).
     public func resetForFreshSession() {
         cancelActiveStroke()
         strokes.removeAll()
+        textItems.removeAll()
         undoStack.removeAll()
         redoStack.removeAll()
         viewportOffset = .zero
         isPassThrough = false
     }
 
-    /// Removes laser-fade strokes whose opacity has reached `0`. Returns `true` if any strokes remain fading.
     @discardableResult
     public func pruneExpiredFadeStrokes(at now: Double) -> Bool {
         strokes.removeAll { $0.isFading && $0.opacity(at: now) <= 0.001 }
@@ -213,8 +310,6 @@ public final class ScreenCanvasDocument {
         return result
     }
 
-    /// Returns strokes currently intersecting `viewBounds`, translated into screen view coordinates.
-    /// Useful for "Ask Hiyori" region capture so scrolled-away strokes on earlier pages are excluded.
     public func onScreenStrokesInViewCoordinates(at now: Double, viewBounds: CGRect) -> [CanvasStroke] {
         let dx = Double(viewportOffset.x)
         let dy = Double(viewportOffset.y)
@@ -229,12 +324,19 @@ public final class ScreenCanvasDocument {
         }
     }
 
+    public func onScreenTextRectsInViewCoordinates(viewBounds: CGRect) -> [CGRect] {
+        textItems.compactMap { item in
+            let shifted = item.boundingBox.offsetBy(dx: viewportOffset.x, dy: viewportOffset.y)
+            return shifted.intersects(viewBounds) ? shifted : nil
+        }
+    }
+
     public func hasVisibleInk(at now: Double) -> Bool {
-        !visibleStrokes(at: now).isEmpty
+        !visibleStrokes(at: now).isEmpty || !textItems.isEmpty
     }
 
     private func pushUndoSnapshot() {
-        undoStack.append(strokes)
+        undoStack.append(Snapshot(strokes: strokes, textItems: textItems))
         if undoStack.count > maxUndoDepth {
             undoStack.removeFirst(undoStack.count - maxUndoDepth)
         }

@@ -8,6 +8,7 @@ final class ScreenCanvasViewModel {
     var activeTool: CanvasTool = .pen
     var activeColor: CanvasColorPreset = .amethyst
     var penWidth: Double = 3.6
+    var textFontSize: Double = 20.0
     var isPassThrough: Bool = false
     var isSnippingPin: Bool = false
     var canUndo: Bool = false
@@ -36,6 +37,7 @@ final class ScreenCanvasViewModel {
         activeTool = document.activeTool
         activeColor = document.activeColor
         penWidth = document.penWidth
+        textFontSize = document.textFontSize
         isPassThrough = document.isPassThrough
         canUndo = document.canUndo
         self.canRestoreLastPin = canRestoreLastPin

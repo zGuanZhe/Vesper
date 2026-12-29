@@ -136,6 +136,7 @@ final class ScreenCanvasController {
 
     func close() {
         guard isOpen else { return }
+        canvasView?.commitActiveTextEditor()
         removeGlobalScrollMonitor()
         resumeAfterScrollWorkItem?.cancel()
         resumeAfterScrollWorkItem = nil
@@ -170,6 +171,7 @@ final class ScreenCanvasController {
         isAutoScrollPassThrough = false
         isTouchScrollActive = false
         if passThrough {
+            canvasView.commitActiveTextEditor()
             viewModel.isSnippingPin = false
             canvasView.isSnipSelectionMode = false
         }
@@ -199,6 +201,7 @@ final class ScreenCanvasController {
 
     func updateAppearance(_ mode: AppearanceMode) {
         applyAppearance(mode)
+        canvasView?.syncActiveTextEditorStyle()
         canvasView?.needsDisplay = true
     }
 
@@ -221,6 +224,9 @@ final class ScreenCanvasController {
         guard isOpen, let canvasView else { return }
         if enabled && document.isPassThrough {
             setPassThrough(false)
+        }
+        if enabled {
+            canvasView.commitActiveTextEditor()
         }
         if !enabled && autoCloseCanvasAfterSnip {
             autoCloseCanvasAfterSnip = false
@@ -292,6 +298,7 @@ final class ScreenCanvasController {
               let canvasView else { return }
 
         viewModel.isSavingSnapshot = true
+        canvasView.commitActiveTextEditor()
         viewModel.isSnippingPin = false
         canvasView.isSnipSelectionMode = false
         clearToast()
@@ -361,11 +368,14 @@ final class ScreenCanvasController {
             return
         }
 
+        canvasView.commitActiveTextEditor()
         viewModel.isCapturingForHiyori = true
         let now = CACurrentMediaTime()
         let onScreenStrokes = document.onScreenStrokesInViewCoordinates(at: now, viewBounds: canvasView.bounds)
+        let onScreenTextRects = document.onScreenTextRectsInViewCoordinates(viewBounds: canvasView.bounds)
         let captureRectInView = CanvasStrokeGeometry.captureRegion(
             for: onScreenStrokes,
+            additionalRects: onScreenTextRects,
             within: canvasView.bounds
         ) ?? canvasView.bounds
 
@@ -388,7 +398,7 @@ final class ScreenCanvasController {
 
             let attachment = try? await ScreenOCRService.shared.captureScreenRect(
                 screenRect,
-                label: onScreenStrokes.isEmpty ? "当前屏幕" : "屏上圈画"
+                label: (onScreenStrokes.isEmpty && onScreenTextRects.isEmpty) ? "当前屏幕" : "屏上标注"
             )
 
             canvasView.setSuppressChromeForCapture(false)
@@ -414,6 +424,8 @@ final class ScreenCanvasController {
                 if widthChanged {
                     self.settingsStore.settings.canvasDefaultPenWidth = self.document.penWidth
                     self.showToast(String(format: "画笔粗细 %.1f pt", self.document.penWidth), fileURL: nil)
+                } else if abs(self.viewModel.textFontSize - self.document.textFontSize) > 0.05 {
+                    self.showToast("文字大小 \(Int(self.document.textFontSize.rounded())) pt", fileURL: nil)
                 }
                 self.syncViewModel()
             }
@@ -474,11 +486,19 @@ final class ScreenCanvasController {
     private func wireViewModel() {
         viewModel.onSelectTool = { [weak self] tool in
             guard let self else { return }
-            let targetTool: CanvasTool = (tool == .eraser) ? .eraser : .pen
+            let targetTool: CanvasTool
+            switch tool {
+            case .eraser: targetTool = .eraser
+            case .text: targetTool = .text
+            default: targetTool = .pen
+            }
             if !self.document.isPassThrough && !self.viewModel.isSnippingPin && self.document.activeTool == targetTool {
-                // Clicking the active pen/eraser deselects it -> free pointer / window-switching mode.
+                // Clicking the active tool again deselects it -> free pointer / window-switching mode.
                 self.setPassThrough(true)
                 return
+            }
+            if targetTool != .text {
+                self.canvasView?.commitActiveTextEditor()
             }
             self.document.activeTool = targetTool
             if self.viewModel.isSnippingPin {
@@ -488,12 +508,17 @@ final class ScreenCanvasController {
                 self.setPassThrough(false)
             } else {
                 self.syncViewModel()
-                self.canvasView?.needsDisplay = true
+                if let canvasView = self.canvasView {
+                    self.overlayPanel?.invalidateCursorRects(for: canvasView)
+                    canvasView.needsDisplay = true
+                }
             }
         }
         viewModel.onSelectColor = { [weak self] color in
             guard let self else { return }
-            self.document.activeTool = .pen
+            if self.document.activeTool != .text {
+                self.document.activeTool = .pen
+            }
             self.document.activeColor = color
             if self.viewModel.isSnippingPin {
                 self.setSnipMode(false)
@@ -501,6 +526,7 @@ final class ScreenCanvasController {
             if self.document.isPassThrough {
                 self.setPassThrough(false)
             } else {
+                self.canvasView?.syncActiveTextEditorStyle()
                 self.syncViewModel()
                 self.canvasView?.needsDisplay = true
             }
@@ -518,12 +544,14 @@ final class ScreenCanvasController {
         }
         viewModel.onUndo = { [weak self] in
             guard let self else { return }
+            self.canvasView?.commitActiveTextEditor()
             self.document.undo()
             self.syncViewModel()
             self.canvasView?.refreshCanvas()
         }
         viewModel.onClear = { [weak self] in
             guard let self else { return }
+            self.canvasView?.commitActiveTextEditor()
             self.document.clearAll()
             self.syncViewModel()
             self.canvasView?.refreshCanvas()

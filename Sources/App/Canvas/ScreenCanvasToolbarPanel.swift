@@ -107,29 +107,39 @@ struct ScreenCanvasToolbarView: View {
             } else if viewModel.showHintBanner {
                 hintPill(
                     icon: "hand.tap",
-                    text: "轻点两下拖画 · 空格连续写 · 再点画笔取消选中可切窗口 · ⌥D 一键关画板"
+                    text: "轻点两下拖画 · 空格连续写 · T 打字标注 · 再点工具取消选中可切窗口"
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             HStack(spacing: 6) {
-                // Selectable Pen & Eraser (click active tool again to deselect & switch windows freely)
+                // Selectable Pen, Text & Eraser (click active tool again to deselect & switch windows freely)
                 HStack(spacing: 3.5) {
                     iconButton(
                         systemImage: "pencil.tip",
                         help: (!viewModel.isPassThrough && !viewModel.isSnippingPin && viewModel.activeTool == .pen)
-                            ? "画笔已选中（再次点击取消选中，自由点击和切换窗口 · Tab）"
-                            : "选中画笔开始圈画 (1 / Tab)",
+                            ? "画笔已选中（再次点击取消选中，自由切换窗口 · Tab）"
+                            : "画笔 (1)",
                         isActive: viewModel.activeTool == .pen && !viewModel.isSnippingPin && !viewModel.isPassThrough
                     ) {
                         viewModel.onSelectTool?(.pen)
                     }
 
                     iconButton(
+                        systemImage: "textformat",
+                        help: (!viewModel.isPassThrough && !viewModel.isSnippingPin && viewModel.activeTool == .text)
+                            ? "文字工具已选中（点击屏幕输入、拖动移位、再点取消选中 · T）"
+                            : "文字标注：点击屏幕原地打字 (T / 3)",
+                        isActive: viewModel.activeTool == .text && !viewModel.isSnippingPin && !viewModel.isPassThrough
+                    ) {
+                        viewModel.onSelectTool?(.text)
+                    }
+
+                    iconButton(
                         systemImage: "eraser",
                         help: (!viewModel.isPassThrough && !viewModel.isSnippingPin && viewModel.activeTool == .eraser)
                             ? "橡皮已选中（再次点击取消选中，自由切换窗口）"
-                            : "选中整笔橡皮：划过即擦除整条笔画 (E / 2)",
+                            : "整笔橡皮：划过擦除笔画或文字 (E / 2)",
                         isActive: viewModel.activeTool == .eraser && !viewModel.isSnippingPin && !viewModel.isPassThrough
                     ) {
                         viewModel.onSelectTool?(.eraser)
@@ -308,7 +318,7 @@ struct ScreenCanvasToolbarView: View {
     private func colorDot(_ preset: CanvasColorPreset) -> some View {
         let rgb = preset.rgba(isDarkAppearance: colorScheme == .dark)
         let isSelected = viewModel.activeColor == preset
-            && viewModel.activeTool == .pen
+            && (viewModel.activeTool == .pen || viewModel.activeTool == .text)
             && !viewModel.isSnippingPin
             && !viewModel.isPassThrough
         return Button {

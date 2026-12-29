@@ -3,6 +3,7 @@ import Foundation
 
 public enum CanvasTool: String, CaseIterable, Sendable, Codable, Identifiable {
     case pen
+    case text
     case highlighter
     case arrow
     case eraser
@@ -12,6 +13,7 @@ public enum CanvasTool: String, CaseIterable, Sendable, Codable, Identifiable {
     public var displayName: String {
         switch self {
         case .pen: return "钢笔"
+        case .text: return "文字"
         case .highlighter: return "荧光笔"
         case .arrow: return "箭头"
         case .eraser: return "橡皮"
@@ -21,15 +23,17 @@ public enum CanvasTool: String, CaseIterable, Sendable, Codable, Identifiable {
     public var shortcutLabel: String {
         switch self {
         case .pen: return "1"
+        case .text: return "T"
         case .highlighter: return "2"
         case .arrow: return "3"
-        case .eraser: return "4"
+        case .eraser: return "E"
         }
     }
 
     public var symbolName: String {
         switch self {
         case .pen: return "pencil.tip"
+        case .text: return "textformat"
         case .highlighter: return "highlighter"
         case .arrow: return "arrow.up.right"
         case .eraser: return "eraser"
@@ -169,5 +173,46 @@ public struct CanvasStroke: Identifiable, Sendable, Equatable {
         let u = fadeElapsed / max(fadeDuration, 0.01)
         // Smooth ease-out dissolve
         return max(0.0, 1.0 - u * u)
+    }
+}
+
+/// A committed text annotation anchored by its top-left point in document coordinates
+/// (AppKit non-flipped coordinates where larger `y` is higher on screen).
+public struct CanvasTextItem: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public var origin: CGPoint
+    public var text: String
+    public var color: CanvasColorPreset
+    public var fontSize: Double
+    public var measuredSize: CGSize
+    public let createdAt: Double
+
+    public init(
+        id: UUID = UUID(),
+        origin: CGPoint,
+        text: String,
+        color: CanvasColorPreset,
+        fontSize: Double,
+        measuredSize: CGSize,
+        createdAt: Double
+    ) {
+        self.id = id
+        self.origin = origin
+        self.text = text
+        self.color = color
+        self.fontSize = fontSize
+        self.measuredSize = measuredSize
+        self.createdAt = createdAt
+    }
+
+    public var boundingBox: CGRect {
+        let width = max(Double(measuredSize.width), 28.0)
+        let height = max(Double(measuredSize.height), fontSize * 1.4)
+        return CGRect(
+            x: Double(origin.x),
+            y: Double(origin.y) - height,
+            width: width,
+            height: height
+        )
     }
 }

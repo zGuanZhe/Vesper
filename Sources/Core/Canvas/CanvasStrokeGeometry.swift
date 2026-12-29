@@ -257,16 +257,18 @@ public enum CanvasStrokeGeometry {
     /// strokes so "Ask Hiyori" captures both the user's ink and surrounding reading context.
     public static func captureRegion(
         for strokes: [CanvasStroke],
+        additionalRects: [CGRect] = [],
         within bounds: CGRect,
         padding: Double = 84.0,
         minWidth: Double = 280.0,
         minHeight: Double = 180.0
     ) -> CGRect? {
-        let nonEmpty = strokes.filter { !$0.points.isEmpty }
-        guard let first = nonEmpty.first else { return nil }
-        var union = first.boundingBox
-        for s in nonEmpty.dropFirst() {
-            union = union.union(s.boundingBox)
+        var rects: [CGRect] = strokes.filter { !$0.points.isEmpty }.map(\.boundingBox)
+        rects.append(contentsOf: additionalRects.filter { !$0.isEmpty && !$0.isNull })
+        guard let first = rects.first else { return nil }
+        var union = first
+        for r in rects.dropFirst() {
+            union = union.union(r)
         }
         // Add proportional + fixed breathing room around the circled region.
         let padX = max(padding, Double(union.width) * 0.14)

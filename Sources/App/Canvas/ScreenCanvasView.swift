@@ -29,6 +29,9 @@ final class ScreenCanvasView: NSView {
     var isSnipSelectionMode: Bool = false {
         didSet {
             if oldValue != isSnipSelectionMode {
+                if isSnipSelectionMode {
+                    commitActiveTextEditor()
+                }
                 snipAnchorPoint = nil
                 snipCurrentPoint = nil
                 resetTransientInput()
@@ -39,6 +42,15 @@ final class ScreenCanvasView: NSView {
     }
     var snipAnchorPoint: CGPoint?
     var snipCurrentPoint: CGPoint?
+
+    // Inline text annotation editing & dragging state
+    var activeTextEditor: CanvasInlineTextEditorView?
+    var draggingTextItemID: UUID?
+    private var textDragLastPoint: CGPoint?
+    private var textDragMoved: Bool = false
+
+    var isEditingText: Bool { activeTextEditor != nil }
+    var editingTextItemID: UUID? { activeTextEditor?.editingItemID }
 
     var onDocumentChanged: (() -> Void)?
     var onInkingActivityChanged: ((Bool) -> Void)?
@@ -95,6 +107,8 @@ final class ScreenCanvasView: NSView {
         guard !document.isPassThrough else { return }
         if isSnipSelectionMode {
             addCursorRect(bounds, cursor: .crosshair)
+        } else if document.activeTool == .text {
+            addCursorRect(bounds, cursor: .iBeam)
         } else {
             // Hide the chunky system arrow over the drawing canvas so only our precision
             // pen-tip ring is visible; moving onto the floating toolbar restores the arrow automatically.
@@ -117,8 +131,79 @@ final class ScreenCanvasView: NSView {
         let action = inkFSM.reset()
         applyInkAction(action, timestamp: CACurrentMediaTime())
         isShiftHeld = false
+        draggingTextItemID = nil
+        textDragLastPoint = nil
+        textDragMoved = false
         onVisualStateChanged?(inkFSM.visualState)
         onInkingActivityChanged?(false)
+        needsDisplay = true
+    }
+
+    func commitActiveTextEditor() {
+        guard let editor = activeTextEditor else { return }
+        editor.commitNow()
+    }
+
+    func syncActiveTextEditorStyle() {
+        guard let editor = activeTextEditor else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        editor.updateStyle(color: document.activeColor, fontSize: document.textFontSize, isDark: isDark)
+    }
+
+    func openInlineTextEditor(atTopLeft viewTopLeft: CGPoint, existingItem: CanvasTextItem? = nil) {
+        commitActiveTextEditor()
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let color = existingItem?.color ?? document.activeColor
+        let fontSize = existingItem?.fontSize ?? document.textFontSize
+        let initialText = existingItem?.text ?? ""
+        let topLeft = existingItem.map { document.documentToView($0.origin) } ?? viewTopLeft
+
+        let editor = CanvasInlineTextEditorView(
+            editingItemID: existingItem?.id,
+            initialText: initialText,
+            topLeftInCanvas: topLeft,
+            colorPreset: color,
+            fontSize: fontSize,
+            canvasBounds: bounds,
+            isDark: isDark
+        )
+        editor.onFontSizeChanged = { [weak self] newSize in
+            guard let self else { return }
+            self.document.textFontSize = newSize
+            self.onDocumentChanged?()
+        }
+        editor.onCommit = { [weak self, weak editor] itemID, text, committedTopLeft, committedColor, committedSize, measuredSize in
+            guard let self, let editor, self.activeTextEditor === editor else { return }
+            self.activeTextEditor = nil
+            editor.removeFromSuperview()
+
+            if let itemID {
+                self.document.updateTextItem(
+                    id: itemID,
+                    text: text,
+                    color: committedColor,
+                    fontSize: committedSize,
+                    measuredSize: measuredSize
+                )
+            } else {
+                self.document.addTextItem(
+                    text: text,
+                    atViewTopLeft: committedTopLeft,
+                    color: committedColor,
+                    fontSize: committedSize,
+                    measuredSize: measuredSize,
+                    timestamp: CACurrentMediaTime()
+                )
+            }
+            self.window?.makeFirstResponder(self)
+            self.onDocumentChanged?()
+            self.needsDisplay = true
+        }
+
+        activeTextEditor = editor
+        addSubview(editor)
+        editor.focusAndSelectEnd()
         needsDisplay = true
     }
 
@@ -144,6 +229,15 @@ final class ScreenCanvasView: NSView {
         if !hasLoggedFirstTouch {
             hasLoggedFirstTouch = true
             Self.logger.info("first indirect touchesBegan count=\(touching.count)")
+        }
+
+        // In Text tool mode, ignore single-finger tap-to-ink while still allowing 2-finger scroll pass-through.
+        if document.activeTool == .text && !isSnipSelectionMode {
+            if touching.count == 2 {
+                commitActiveTextEditor()
+                onTwoFingerTouchDetected?()
+            }
+            return
         }
 
         let prevState = inkFSM.visualState
@@ -172,6 +266,7 @@ final class ScreenCanvasView: NSView {
 
     override func touchesMoved(with event: NSEvent) {
         guard !document.isPassThrough else { return }
+        if document.activeTool == .text && !isSnipSelectionMode { return }
         let touching = event.touches(matching: .touching, in: self)
         let norm = touching.first?.normalizedPosition
         let cursor = currentCursorPoint()
@@ -189,6 +284,7 @@ final class ScreenCanvasView: NSView {
 
     override func touchesEnded(with event: NSEvent) {
         guard !document.isPassThrough else { return }
+        if document.activeTool == .text && !isSnipSelectionMode { return }
         let remaining = event.touches(matching: .touching, in: self)
         let ended = event.touches(matching: .ended, in: self)
         let lastNorm = ended.first?.normalizedPosition ?? remaining.first?.normalizedPosition
@@ -242,6 +338,27 @@ final class ScreenCanvasView: NSView {
         guard !document.isPassThrough else { return }
         let pt = convert(event.locationInWindow, from: nil)
         cursorLocation = pt
+
+        if !isSnipSelectionMode && document.activeTool == .text {
+            if isEditingText {
+                commitActiveTextEditor()
+                return
+            }
+            if let hit = document.hitTestTextItem(at: pt) {
+                if event.clickCount >= 2 {
+                    openInlineTextEditor(atTopLeft: document.documentToView(hit.origin), existingItem: hit)
+                } else {
+                    draggingTextItemID = hit.id
+                    textDragLastPoint = pt
+                    textDragMoved = false
+                }
+            } else {
+                let topLeft = CGPoint(x: pt.x - CanvasTextStyle.horizontalInset, y: pt.y + CGFloat(document.textFontSize) * 0.65)
+                openInlineTextEditor(atTopLeft: topLeft, existingItem: nil)
+            }
+            return
+        }
+
         let hwPressure: Double? = event.pressure > 0.001 ? Double(event.pressure) : nil
         let action = inkFSM.handleMouseDown(
             cursorPoint: pt,
@@ -256,6 +373,25 @@ final class ScreenCanvasView: NSView {
         guard !document.isPassThrough else { return }
         let pt = convert(event.locationInWindow, from: nil)
         cursorLocation = pt
+
+        if !isSnipSelectionMode && document.activeTool == .text {
+            if let itemID = draggingTextItemID, let last = textDragLastPoint {
+                let dx = pt.x - last.x
+                let dy = pt.y - last.y
+                if !textDragMoved && hypot(dx, dy) >= 2.5 {
+                    document.beginMovingTextItem()
+                    textDragMoved = true
+                }
+                if textDragMoved {
+                    document.moveTextItem(id: itemID, byDelta: CGSize(width: dx, height: dy))
+                    textDragLastPoint = pt
+                    onDocumentChanged?()
+                    needsDisplay = true
+                }
+            }
+            return
+        }
+
         let hwPressure: Double? = event.pressure > 0.001 ? Double(event.pressure) : nil
         let action = inkFSM.handleMouseDragged(cursorPoint: pt, pressure: hwPressure)
         applyInkAction(action, timestamp: event.timestamp)
@@ -267,6 +403,20 @@ final class ScreenCanvasView: NSView {
         guard !document.isPassThrough else { return }
         let pt = convert(event.locationInWindow, from: nil)
         cursorLocation = pt
+
+        if !isSnipSelectionMode && document.activeTool == .text {
+            if let itemID = draggingTextItemID {
+                let wasDragged = textDragMoved
+                draggingTextItemID = nil
+                textDragLastPoint = nil
+                textDragMoved = false
+                if !wasDragged, let item = document.textItems.first(where: { $0.id == itemID }) {
+                    openInlineTextEditor(atTopLeft: document.documentToView(item.origin), existingItem: item)
+                }
+            }
+            return
+        }
+
         let action = inkFSM.handleMouseUp(cursorPoint: pt, timestamp: event.timestamp)
         if case .beginStroke(let dotPoint, let pressure) = action {
             if !isSnipSelectionMode {
@@ -340,7 +490,7 @@ final class ScreenCanvasView: NSView {
             refreshCanvas()
             return
         case 49: // Space -> Hold-to-Ink (or Hold-to-Marquee in snip mode)
-            if !event.isARepeat && !document.isPassThrough {
+            if !event.isARepeat && !document.isPassThrough && (isSnipSelectionMode || document.activeTool != .text) {
                 let pt = currentCursorPoint()
                 cursorLocation = pt
                 let action = inkFSM.handleSpaceKeyDown(cursorPoint: pt)
@@ -358,16 +508,27 @@ final class ScreenCanvasView: NSView {
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         switch chars {
         case "1":
+            commitActiveTextEditor()
             document.activeTool = .pen
             if isSnipSelectionMode { onSnipModeCancelled?() }
+            window?.invalidateCursorRects(for: self)
+            onDocumentChanged?()
+            needsDisplay = true
+        case "t", "3":
+            document.activeTool = .text
+            if isSnipSelectionMode { onSnipModeCancelled?() }
+            window?.invalidateCursorRects(for: self)
             onDocumentChanged?()
             needsDisplay = true
         case "2", "e":
+            commitActiveTextEditor()
             document.activeTool = .eraser
             if isSnipSelectionMode { onSnipModeCancelled?() }
+            window?.invalidateCursorRects(for: self)
             onDocumentChanged?()
             needsDisplay = true
         case "p":
+            commitActiveTextEditor()
             if flags.contains(.shift) {
                 onRequestRestoreLastPin?()
             } else {
@@ -375,19 +536,22 @@ final class ScreenCanvasView: NSView {
             }
         case "[":
             document.adjustStrokeWidth(delta: -0.8)
+            syncActiveTextEditorStyle()
             onDocumentChanged?()
             needsDisplay = true
         case "]":
             document.adjustStrokeWidth(delta: 0.8)
+            syncActiveTextEditorStyle()
             onDocumentChanged?()
             needsDisplay = true
         case "s":
             document.followScrollEnabled.toggle()
             onDocumentChanged?()
             needsDisplay = true
-        case "t":
+        case "h":
             onRequestToggleToolbar?()
         case "k":
+            commitActiveTextEditor()
             document.clearAll()
             onDocumentChanged?()
             refreshCanvas()

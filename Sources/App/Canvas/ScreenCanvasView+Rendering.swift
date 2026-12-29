@@ -23,7 +23,7 @@ extension ScreenCanvasView {
             drawScreenEdgeIndicator(in: ctx, isDark: isDark)
         }
 
-        // 3. Render committed & active strokes translated by the virtual scroll offset
+        // 3. Render committed & active strokes plus text annotations translated by the virtual scroll offset
         let offset = document.viewportOffset
         ctx.saveGState()
         ctx.translateBy(x: offset.x, y: offset.y)
@@ -34,13 +34,24 @@ extension ScreenCanvasView {
             guard shiftedBox.intersects(bounds) else { continue }
             drawStroke(stroke, fadeAlpha: fadeAlpha, isDark: isDark, in: ctx)
         }
+
+        let hoveredTextID: UUID? = (!suppressChromeForCapture && !document.isPassThrough && !isSnipSelectionMode && document.activeTool == .text && !isEditingText)
+            ? cursorLocation.flatMap { document.hitTestTextItem(at: $0)?.id }
+            : nil
+
+        for item in document.textItems {
+            if item.id == editingTextItemID { continue }
+            let shiftedBox = item.boundingBox.offsetBy(dx: offset.x, dy: offset.y)
+            guard shiftedBox.intersects(bounds) else { continue }
+            drawTextItem(item, isHovered: item.id == hoveredTextID, isDark: isDark, in: ctx)
+        }
         ctx.restoreGState()
 
         // 4. Snip-to-Pin marquee overlay OR live minimal pen-tip cursor indicator
         if !suppressChromeForCapture {
             if isSnipSelectionMode {
                 drawSnipMarqueeOverlay(in: ctx)
-            } else if !document.isPassThrough, let cursorLocation {
+            } else if !document.isPassThrough, document.activeTool != .text, let cursorLocation {
                 drawCursorIndicator(at: cursorLocation, isDark: isDark, in: ctx)
             }
         }
@@ -239,10 +250,49 @@ extension ScreenCanvasView {
             }
             ctx.strokePath()
 
-        case .eraser:
+        case .text, .eraser:
             break
         }
         ctx.restoreGState()
+    }
+
+    private func drawTextItem(_ item: CanvasTextItem, isHovered: Bool, isDark: Bool, in ctx: CGContext) {
+        let box = item.boundingBox
+        if isHovered {
+            ctx.saveGState()
+            let highlightRect = box.insetBy(dx: -2, dy: -2)
+            let path = CGPath(roundedRect: highlightRect, cornerWidth: 7, cornerHeight: 7, transform: nil)
+            ctx.addPath(path)
+            ctx.setFillColor(
+                (isDark ? NSColor(calibratedRed: 0.14, green: 0.10, blue: 0.26, alpha: 0.26)
+                        : NSColor(calibratedRed: 0.50, green: 0.32, blue: 0.92, alpha: 0.08)).cgColor
+            )
+            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.76, green: 0.62, blue: 1.0, alpha: 0.72).cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        let attrs = CanvasTextStyle.attributes(
+            color: item.color,
+            fontSize: item.fontSize,
+            isDark: isDark,
+            withReadabilityShadow: true
+        )
+        let attrStr = NSAttributedString(string: item.text, attributes: attrs)
+        // Slight width slack prevents sub-pixel rounding from introducing an extra line break after commit.
+        let textRect = CGRect(
+            x: box.minX + CanvasTextStyle.horizontalInset,
+            y: box.minY + CanvasTextStyle.verticalInset,
+            width: max(20, box.width - CanvasTextStyle.horizontalInset * 2 + 4),
+            height: max(16, box.height - CanvasTextStyle.verticalInset * 2 + 2)
+        )
+        NSGraphicsContext.saveGraphicsState()
+        attrStr.draw(in: textRect)
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawCursorIndicator(at point: CGPoint, isDark: Bool, in ctx: CGContext) {

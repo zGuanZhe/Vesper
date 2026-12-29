@@ -24,6 +24,7 @@ extension ScreenCanvasController {
 
     func beginAutoScrollPassThrough() {
         guard isOpen, !document.isPassThrough, let overlayPanel else { return }
+        canvasView?.commitActiveTextEditor()
         if !isAutoScrollPassThrough {
             isAutoScrollPassThrough = true
             overlayPanel.ignoresMouseEvents = true
